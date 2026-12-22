@@ -9,12 +9,14 @@ python -m utils --config infra/local.toml --dry-run
 
 所有密钥都从环境变量读取，不要把密钥直接写入 TOML 或提交到仓库。
 
+人物、环境、`input/02.txt` 章节和视频镜头之间的名称映射不在 TOML 中配置，统一由 `content/storyboard.json` 管理。请同时阅读[文件与素材规范](files-and-materials.md)。
+
 ## 通用参数
 
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
 | `model` | 字符串 | 模型 ID；即梦图片和视频填写官方接口文档中的 `req_key`。 |
-| `base_url` | 字符串 | API 地址前缀，当前即梦图片/视频均为 `https://visual.volcengineapi.com`。 |
+| `base_url` | 字符串 | API 地址前缀；API Key 接入的即梦图片/视频均为 `https://openapi.cv.volces.com`。 |
 | `env_key` | 字符串 | API Key 环境变量名；默认配置使用 `JM_KEY`。 |
 | `auth_scheme` | 字符串 | 认证方案；API Key 接入默认使用 `Bearer`。 |
 
@@ -35,7 +37,7 @@ python -m utils --config infra/local.toml --dry-run
 [image]
 provider = "jimeng"
 model = "jimeng_t2i_v40"
-base_url = "https://visual.volcengineapi.com"
+base_url = "https://openapi.cv.volces.com"
 env_key = "JM_KEY"
 auth_scheme = "Bearer"
 poll_seconds = 5
@@ -71,7 +73,7 @@ reference_upload_field = "file"
 | `reference_upload_auth_scheme` | `Bearer` | `reference_upload_env_key` 对应的认证方案。 |
 | `reference_upload_field` | `file` | `POST` multipart 上传时的文件字段名。 |
 
-图片接口使用 `CVSync2AsyncSubmitTask` 提交，使用 `CVSync2AsyncGetResult` 查询。程序内部自动轮询并下载结果，不会为图片任务留下 `.task` 文件。返回 URL 有效期有限，程序会立即保存到 `image/`。
+图片接口使用 `/api/common/v3/submit_task_v2` 提交，使用 `/api/common/v3/get_result_v2` 查询。程序内部自动轮询并下载结果；结果 URL 下载失败时会自动重试，并尝试从查询接口获取 base64 结果。提交后的图片任务会保存为 `image/**/base.task`，网络中断后再次运行 `image` 会续传，不会重复提交；使用 `image --force` 才会丢弃旧任务并重新提交。
 
 ### 本地参考图
 
@@ -111,8 +113,8 @@ reference_upload_method = "PUT"
 ```toml
 [video]
 provider = "jimeng"
-model = "ti2v_v30_pro_jimeng"
-base_url = "https://visual.volcengineapi.com"
+model = "jimeng_ti2v_v30_pro"
+base_url = "https://openapi.cv.volces.com"
 env_key = "JM_KEY"
 auth_scheme = "Bearer"
 resolution = ""
@@ -123,7 +125,7 @@ frames = 0
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `provider` | `jimeng` | 当前视频适配器。 |
-| `model` | `ti2v_v30_pro_jimeng` | 即梦视频 3.0 Pro 的 `req_key`，切换版本时改成目标文档的值。 |
+| `model` | `jimeng_ti2v_v30_pro` | 即梦视频 3.0 Pro 的 `req_key`，切换版本时改成目标文档的值。 |
 | `poll_seconds` | `5` | 查询任务间隔，单位为秒。 |
 | `timeout_seconds` | `1800` | 单个视频最大等待时间，单位为秒。 |
 | `resolution` | 空 | 3.0 Pro 官方没有独立的 `resolution` 请求字段，保持为空；其他模型若明确支持该字段，可填写并透传。 |
@@ -135,7 +137,7 @@ frames = 0
 
 3.0 Pro 的视频输出尺寸由 `aspect_ratio` 决定，官方映射为 `2176×928`（21:9）、`1920×1088`（16:9）、`1664×1248`（4:3）、`1440×1440`（1:1）、`1248×1664`（3:4）和 `1088×1920`（9:16）。因此配置中保留 `resolution` 是为了兼容其他官方模型，但不能对 3.0 Pro 强行指定未支持的分辨率字段。
 
-视频默认异步提交。`video --submit-only` 只提交任务，`video-status --watch --download` 查询并下载；`video-cancel` 只停止本地后续查询，不会撤回已提交的远端任务。
+视频默认使用异步接口，但 CLI 默认会提交后等待完成。`video --submit-only` 只提交任务；重复运行时会复用已有 `.task` 和 `.mp4`，不会重复提交。视频提交遇到即梦并发限制时不会自动重试，以避免非幂等请求造成重复远端任务；已经保存的 `.task` 可继续用 `video-status` 查询。需要串行等待完成时直接运行 `video`，不需要额外的 TOML 参数。`video-status --watch --download` 查询并下载，结果下载失败会自动重试 3 次，最终失败会保留 `.task` 以便续传；`video-cancel` 只停止本地后续查询，不会撤回已提交的远端任务。对仍有 `.task` 的任务使用 `video --force` 会重新提交，请谨慎使用。
 
 ## `audio`
 
@@ -154,6 +156,6 @@ frames = 0
 ```sh
 export AIVIDEO_TEXT_MODEL='your-text-model'
 export AIVIDEO_IMAGE_MODEL='jimeng_t2i_v40'
-export AIVIDEO_VIDEO_MODEL='ti2v_v30_pro_jimeng'
+export AIVIDEO_VIDEO_MODEL='jimeng_ti2v_v30_pro'
 export AIVIDEO_AUDIO_MODEL='your-audio-model'
 ```

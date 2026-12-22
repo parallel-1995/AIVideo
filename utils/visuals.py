@@ -4,7 +4,8 @@ from pathlib import Path
 from typing import Optional
 
 from infra.config import Image, Video
-from infra.media import download_video, generate_image, image_format, query_video, submit_video
+from infra.media import (ConcurrentLimitError, download_image, download_video, image_format,
+                         query_video, submit_image, submit_video)
 
 from .files import save, writing
 from .storyboard import Inputs, Shot, Storyboard
@@ -19,17 +20,28 @@ def images(root: Path, board: Storyboard, inputs: Inputs, endpoint: Image, force
     for group, asset in board.assets():
         folder = root / "image" / group / asset.name
         previous = base_image(folder)
+        task = folder / "base.task"
+        if force:
+            task.unlink(missing_ok=True)
         if previous and not force:
             logging.info("复用底图：%s", previous.relative_to(root))
             continue
         composition = ("单人全身角色定妆照，正面自然站姿，素色背景，清晰展示面貌与服装。"
                        if group == "characters" else "场景标准全景，无人，清晰展示空间关系、地标与光影。")
         prompt = f"{board.style}。{composition}{asset.name}：{asset.prompt}。无文字、无拼贴。"
-        logging.info("生成底图：%s", asset.name)
         reference = inputs.images.get(asset.reference)
-        data = generate_image(endpoint, prompt, reference, asset.reference)
+        if task.is_file() and not force:
+            task_id = task.read_text(encoding="utf-8").strip()
+            logging.info("续传底图任务：%s (%s)", asset.name, task_id)
+        else:
+            logging.info("生成底图：%s", asset.name)
+            task_id = submit_image(endpoint, prompt, reference, asset.reference)
+            save(task, task_id.encode())
+            logging.info("已提交底图任务：%s (%s)", asset.name, task_id)
+        data = download_image(endpoint, task_id)
         target = folder / f"base.{image_format(data)}"
         save(target, data)
+        task.unlink(missing_ok=True)
         if previous and previous != target:
             previous.unlink()
 
@@ -59,19 +71,37 @@ def videos(root: Path, board: Storyboard, endpoint: Video, force: bool, wait: bo
         if cancelled.is_file() and not force:
             logging.warning("跳过已本地取消的视频任务：%s", target.name)
             continue
+        reference = _reference(root, shot) if endpoint.use_reference_image else None
+        people = "、".join(shot.characters) if shot.characters else "无人物"
+        if reference:
+            reference_label = reference.relative_to(root)
+        elif endpoint.use_reference_image:
+            reference_label = "无（未找到人物或环境底图）"
+        else:
+            reference_label = "未启用首帧"
+        logging.info("镜头 %03d 映射：人物=%s，环境=%s，首帧=%s",
+                     number, people, shot.environment, reference_label)
         if force:
             cancelled.unlink(missing_ok=True)
         if task.is_file() and not force:
             task_id = task.read_text(encoding="utf-8").strip()
+            logging.info("复用已提交视频任务：%s -> %s", target.name, task_id)
         elif target.is_file() and not force:
             logging.info("复用视频：%s", target.name)
             continue
         else:
-            reference = _reference(root, shot) if endpoint.use_reference_image else None
             if reference:
                 logging.info("使用即梦首帧：%s", reference.relative_to(root))
             prompt = _prompt(board, shot, reference)
-            task_id = submit_video(endpoint, prompt, [reference] if reference else [], shot.duration)
+            try:
+                task_id = submit_video(endpoint, prompt, [reference] if reference else [], shot.duration)
+            except ConcurrentLimitError as error:
+                logging.warning(
+                    "%s 已停止继续提交。已保存的 .task 不会重复提交；当前请求没有本地 task_id，"
+                    "无法确认远端是否已接受，请先核对远端任务列表，确认缺少镜头后再运行 video --submit-only。",
+                    error,
+                )
+                return
             save(task, task_id.encode())
             logging.info("已提交异步视频任务：%s -> %s", target.name, task_id)
         if not wait:
@@ -104,8 +134,12 @@ def video_status(root: Path, endpoint: Video, watch: bool = False, download: boo
             result = query_video(endpoint, task_id)
             logging.info("%s: %s (%s)", target.name, result["status"], task_id)
             if result["status"] == "succeeded" and download:
-                with writing(target) as temporary:
-                    download_video(endpoint, task_id, temporary)
+                try:
+                    with writing(target) as temporary:
+                        download_video(endpoint, task_id, temporary)
+                except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as error:
+                    logging.error("%s 下载失败，已保留 .task，可稍后重试：%s", target.name, error)
+                    continue
                 task.unlink(missing_ok=True)
                 logging.info("已下载：%s", target.relative_to(root))
             elif result["status"] == "pending":

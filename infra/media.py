@@ -7,18 +7,27 @@ import os
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
-from .api import request
+from .api import APIRequestError, request
 from .config import Audio, Endpoint, Image, Video
 
 
-JIMENG_ACTION_SUBMIT = "CVSync2AsyncSubmitTask"
-JIMENG_ACTION_RESULT = "CVSync2AsyncGetResult"
-JIMENG_VERSION = "2022-08-31"
+JIMENG_API_KEY_SUBMIT_ROUTE = "/api/common/v3/submit_task_v2"
+JIMENG_API_KEY_RESULT_ROUTE = "/api/common/v3/get_result_v2"
 JIMENG_PENDING = {"in_queue", "generating"}
+IMAGE_DOWNLOAD_RETRIES = 3
+IMAGE_DOWNLOAD_RETRY_SECONDS = 3
+IMAGE_QUERY_RETRIES = 3
+IMAGE_QUERY_RETRY_SECONDS = 3
+VIDEO_DOWNLOAD_RETRIES = 3
+VIDEO_DOWNLOAD_RETRY_SECONDS = 5
+
+
+class ConcurrentLimitError(RuntimeError):
+    pass
 IMAGE_DIMENSIONS = {
     "1K": {"1:1": (1024, 1024)},
     "2K": {
@@ -60,19 +69,20 @@ def image_base64(path: Path) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
-def _jimeng_request(endpoint: Endpoint, action: str, body: dict, media_type: str) -> dict:
+def _jimeng_request(endpoint: Endpoint, route: str, body: dict, media_type: str) -> dict:
     response = request(
         endpoint,
-        "",
+        route,
         body,
-        params={"Action": action, "Version": JIMENG_VERSION},
         method="POST",
     ).json()
     if response.get("code") != 10000:
         message = response.get("message", "未知错误")
         request_id = response.get("request_id", "")
         suffix = f"，request_id={request_id}" if request_id else ""
-        raise RuntimeError(f"即梦{media_type}接口 {action} 失败：{message}{suffix}")
+        if str(response.get("code")) == "50430":
+            raise ConcurrentLimitError(f"即梦{media_type}接口达到并发限制：{message}{suffix}")
+        raise RuntimeError(f"即梦{media_type}接口 {route} 失败：{message}{suffix}")
     return response
 
 
@@ -202,19 +212,19 @@ def submit_image(endpoint: Image, prompt: str, reference: Optional[Path] = None,
     }
     if reference:
         body["image_urls"] = _reference_urls(endpoint, reference, reference_name)
-    result = _jimeng_request(endpoint, JIMENG_ACTION_SUBMIT, body, "图片")
+    result = _jimeng_request(endpoint, JIMENG_API_KEY_SUBMIT_ROUTE, body, "图片")
     task_id = (result.get("data") or {}).get("task_id")
     if not task_id:
         raise RuntimeError("即梦图片提交接口未返回 data.task_id")
     return str(task_id)
 
 
-def query_image(endpoint: Image, task_id: str) -> Dict[str, Any]:
+def query_image(endpoint: Image, task_id: str, return_url: bool = True) -> Dict[str, Any]:
     """查询图片任务状态，并请求返回图片 URL 以便下载。"""
-    result = _jimeng_request(endpoint, JIMENG_ACTION_RESULT, {
+    result = _jimeng_request(endpoint, JIMENG_API_KEY_RESULT_ROUTE, {
         "req_key": endpoint.model,
         "task_id": str(task_id),
-        "req_json": json.dumps({"return_url": True}, ensure_ascii=False, separators=(",", ":")),
+        "req_json": json.dumps({"return_url": return_url}, ensure_ascii=False, separators=(",", ":")),
     }, "图片")
     data = result.get("data") or {}
     raw_status = data.get("status", "unknown")
@@ -244,17 +254,61 @@ def _decode_image(value: str) -> bytes:
     return base64.b64decode(value, validate=True)
 
 
+def _download_image_url(url: str) -> bytes:
+    host = urlparse(url).netloc or "unknown-host"
+    last_error: Optional[Exception] = None
+    for attempt in range(1, IMAGE_DOWNLOAD_RETRIES + 1):
+        try:
+            response = httpx.get(url, follow_redirects=True, timeout=120)
+            response.raise_for_status()
+            if not response.content:
+                raise RuntimeError("响应内容为空")
+            return response.content
+        except (httpx.HTTPError, RuntimeError) as error:
+            last_error = error
+            if attempt < IMAGE_DOWNLOAD_RETRIES:
+                logging.warning("图片结果下载失败（%s），第 %d/%d 次重试：%s",
+                                host, attempt, IMAGE_DOWNLOAD_RETRIES, error)
+                time.sleep(IMAGE_DOWNLOAD_RETRY_SECONDS)
+    raise RuntimeError(
+        f"图片结果 URL 下载失败（{host}，已重试 {IMAGE_DOWNLOAD_RETRIES} 次）：{last_error}"
+    ) from last_error
+
+
+def _query_image_with_retry(endpoint: Image, task_id: str, return_url: bool = True) -> Dict[str, Any]:
+    last_error: Optional[Exception] = None
+    for attempt in range(1, IMAGE_QUERY_RETRIES + 1):
+        try:
+            return query_image(endpoint, task_id, return_url)
+        except httpx.HTTPError as error:
+            last_error = error
+            if attempt < IMAGE_QUERY_RETRIES:
+                logging.warning("图片任务 %s 查询失败，第 %d/%d 次重试：%s",
+                                task_id, attempt, IMAGE_QUERY_RETRIES, error)
+                time.sleep(IMAGE_QUERY_RETRY_SECONDS)
+    raise RuntimeError(
+        f"图片任务 {task_id} 查询失败（已重试 {IMAGE_QUERY_RETRIES} 次）：{last_error}"
+    ) from last_error
+
+
 def download_image(endpoint: Image, task_id: str) -> bytes:
     """轮询图片任务并下载第一张结果图。"""
     deadline = time.monotonic() + endpoint.timeout_seconds
     while time.monotonic() < deadline:
-        result = query_image(endpoint, task_id)
+        result = _query_image_with_retry(endpoint, task_id)
         if result["status"] == "succeeded":
             if result["binary_data_base64"]:
                 return _decode_image(result["binary_data_base64"][0])
-            response = httpx.get(result["image_urls"][0], follow_redirects=True, timeout=120)
-            response.raise_for_status()
-            return response.content
+            try:
+                return _download_image_url(result["image_urls"][0])
+            except RuntimeError as error:
+                logging.warning("图片任务 %s 的结果 URL 不可下载，尝试直接获取 base64：%s", task_id, error)
+                fallback = _query_image_with_retry(endpoint, task_id, return_url=False)
+                if fallback["status"] == "succeeded" and fallback["binary_data_base64"]:
+                    return _decode_image(fallback["binary_data_base64"][0])
+                raise RuntimeError(
+                    f"图片任务 {task_id} 已完成，但 URL 和 base64 结果均不可用：{error}"
+                ) from error
         if result["status"] == "failed":
             detail = result["message"] or result["remote_status"]
             raise RuntimeError(f"图片任务 {task_id} 失败：{detail}")
@@ -290,7 +344,20 @@ def submit_video(endpoint: Video, prompt: str, references: List[Path], duration:
         body["resolution"] = endpoint.resolution
     if references:
         body["binary_data_base64"] = [image_base64(references[0])]
-    result = _jimeng_request(endpoint, JIMENG_ACTION_SUBMIT, body, "视频")
+    try:
+        result = _jimeng_request(endpoint, JIMENG_API_KEY_SUBMIT_ROUTE, body, "视频")
+    except (APIRequestError, ConcurrentLimitError) as error:
+        is_limit = isinstance(error, ConcurrentLimitError) or (
+            isinstance(error, APIRequestError)
+            and error.status_code == 429
+            and str(error.code) == "50430"
+        )
+        if not is_limit:
+            raise
+        raise ConcurrentLimitError(
+            "即梦视频提交返回并发限制；为避免非幂等提交造成重复任务，本次不自动重试。"
+            f"客户端未取得 task_id，远端是否已接受本次请求需要单独确认：{error}"
+        ) from error
     task_id = (result.get("data") or {}).get("task_id")
     if not task_id:
         raise RuntimeError("即梦视频提交接口未返回 data.task_id")
@@ -300,7 +367,7 @@ def submit_video(endpoint: Video, prompt: str, references: List[Path], duration:
 def query_video(endpoint: Video, task_id: str) -> Dict[str, str]:
     if endpoint.provider != "jimeng":
         raise ValueError(f"暂不支持视频 provider：{endpoint.provider}，请配置 provider = \"jimeng\"")
-    result = _jimeng_request(endpoint, JIMENG_ACTION_RESULT, {
+    result = _jimeng_request(endpoint, JIMENG_API_KEY_RESULT_ROUTE, {
         "req_key": endpoint.model,
         "task_id": str(task_id),
     }, "视频")
@@ -335,12 +402,31 @@ def _download(url: str, target: Path):
             raise RuntimeError("下载结果不是 MP4 视频")
 
 
+def _download_with_retry(url: str, task_id: str, target: Path):
+    last_error = None
+    for attempt in range(VIDEO_DOWNLOAD_RETRIES + 1):
+        try:
+            _download(url, target)
+            return
+        except (httpx.HTTPError, OSError, RuntimeError) as error:
+            last_error = error
+            if attempt < VIDEO_DOWNLOAD_RETRIES:
+                retry_number = attempt + 1
+                logging.warning("视频任务 %s 下载失败，第 %d/%d 次重试（不会重新提交任务）：%s",
+                                task_id, retry_number, VIDEO_DOWNLOAD_RETRIES, error)
+                time.sleep(VIDEO_DOWNLOAD_RETRY_SECONDS)
+    raise RuntimeError(
+        f"视频任务 {task_id} 已完成，但结果下载失败（已重试 {VIDEO_DOWNLOAD_RETRIES} 次，共尝试 "
+        f"{VIDEO_DOWNLOAD_RETRIES + 1} 次）：{last_error}"
+    ) from last_error
+
+
 def download_video(endpoint: Video, task_id: str, target: Path):
     deadline = time.monotonic() + endpoint.timeout_seconds
     while time.monotonic() < deadline:
         result = query_video(endpoint, task_id)
         if result["status"] == "succeeded":
-            _download(result["video_url"], target)
+            _download_with_retry(result["video_url"], task_id, target)
             return
         if result["status"] == "failed":
             detail = result["message"] or result["remote_status"]

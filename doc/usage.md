@@ -21,6 +21,62 @@ python -m utils video-status --watch --download
 python -m utils audio
 ```
 
+## 自定义作品目录
+
+`--root` 指定一部作品的工作目录。程序会在该目录下读取 `input/`，并写入 `content/`、`image/`、`video/`、`audio/` 和 `log/`。命令应从包含 `utils/` 和 `infra/` 的项目根目录执行；建议在每个阶段重复使用同一个 `--root`。
+
+例如，已经有以下文件：
+
+```text
+项目根目录/
+├── utils/
+├── infra/
+└── cs-engineer/
+    └── input/
+        └── story.md
+```
+
+完整流程如下：
+
+```sh
+# 1. 先确认输入和配置，不调用模型
+python -m utils --root ./cs-engineer --dry-run
+
+# 2. 根据 cs-engineer/input/story.md 生成分镜
+python -m utils --root ./cs-engineer storyboard
+
+# 3. 检查并按需编辑生成的分镜
+$EDITOR ./cs-engineer/content/storyboard.json
+python -m utils --root ./cs-engineer --dry-run
+
+# 4. 生成或续传人物、环境底图
+python -m utils --root ./cs-engineer image
+
+# 5. 提交异步视频任务，不等待下载
+python -m utils --root ./cs-engineer video --submit-only
+
+# 6. 查询并下载已完成的视频
+python -m utils --root ./cs-engineer video-status --watch --download
+
+# 7. 可选：生成音频或合成音轨
+python -m utils --root ./cs-engineer audio
+```
+
+如果需要指定自定义配置文件，将 `--config` 一起传入；配置路径相对于当前执行命令的目录：
+
+```sh
+python -m utils --root ./cs-engineer --config ./infra/local.toml storyboard
+```
+
+`--root` 可以写在阶段名前或后面，例如下面两种写法等价：
+
+```sh
+python -m utils --root ./cs-engineer storyboard
+python -m utils storyboard --root ./cs-engineer
+```
+
+不要只执行 `python -m utils storyboard`，否则程序会扫描当前目录的 `input/`，而不是 `cs-engineer/input/`。日志中的“项目根目录”和“输入目录”会显示程序实际扫描的位置。
+
 `python -m utils` 依次执行已配置的阶段。默认图片使用即梦图片生成 4.0，视频使用即梦视频生成 3.0 Pro，二者都读取 `JM_KEY`。音频模型留空，不会自动选择替代音频模型。已有输入音频或带声视频时仍可导出 WAV。没有可用音源的镜头会提示编号，不会用静音冒充生成结果。
 
 如果需要图生图，先在图片配置中填写 `reference_url_template`，并按需填写可写的 `reference_upload_url_template`，然后可手动上传参考图：
@@ -32,11 +88,46 @@ python -m utils reference-upload --path input/角色/阿澈.png
 配置了上传地址后，`image` 阶段遇到分镜中的 `reference` 会自动上传本地图片，并将生成的公开 URL 作为即梦图片 4.0 的 `image_urls`。
 若 `reference_url_template` 本身可写，可省略 `reference_upload_url_template`；若它只是 CDN 公开地址，则必须分别配置上传地址和公开地址。
 
-视频按即梦的异步提交协议工作：提交成功后立即保存 `video/001.task`，任务完成后再查询并下载 MP4。`video` 默认会提交并等待完成；使用 `--submit-only` 只提交任务，之后用 `video-status` 查询。`video-status` 默认查询一次，`--watch` 持续轮询，按 `Ctrl-C` 可取消本地查询且保留 `.task` 文件；加 `--download` 会在查询到完成时下载视频。当前接入的即梦文档只提供提交和查询接口，本项目不发送远端撤回请求；`video-cancel --shot 1` 或 `video-cancel --task-id <task_id>` 只取消本地后续查询/下载，远端任务仍可能继续运行。用 `video-cancel --all` 可标记全部未完成任务。
+视频按即梦的异步提交协议工作：提交成功后立即保存 `video/001.task`，任务完成后再查询并下载 MP4。`video` 默认会提交并等待完成；使用 `--submit-only` 只提交任务，之后用 `video-status` 查询。视频提交遇到并发限制时不会自动重试，避免非幂等请求在远端已接受但客户端收到限流响应时产生重复任务；已经取得 `task_id` 的任务会保存在 `.task` 中。`video-status` 默认查询一次，`--watch` 持续轮询，按 `Ctrl-C` 可取消本地查询且保留 `.task` 文件；加 `--download` 会在查询到完成时下载视频，下载网络错误或无效 MP4 会自动重试 3 次，最终失败仍保留 `.task`。当前接入的即梦文档只提供提交和查询接口，本项目不发送远端撤回请求；`video-cancel --shot 1` 或 `video-cancel --task-id <task_id>` 只取消本地后续查询/下载，远端任务仍可能继续运行。用 `video-cancel --all` 可标记全部未完成任务。
+
+### 视频任务的重复提交与同步模式
+
+程序用同编号文件判断任务是否已经提交：
+
+| 本地文件 | 普通 `video --submit-only` 的行为 |
+| --- | --- |
+| `video/001.mp4` | 直接复用，不重新提交。 |
+| `video/001.task` | 读取其中的远端 `task_id`，不重新提交；需要用 `video-status` 查询状态。 |
+| 两者都不存在 | 提交新的异步视频任务，并保存 `video/001.task`。 |
+
+因此，如果某个远端任务仍在排队或生成中，下次运行完整的 `video --submit-only` 不会重复执行该镜头，只会跳过已有 `.task`，继续尝试提交后面的镜头。并发限制导致本次提前结束时，已经取得 `task_id` 的任务会因为 `.task` 文件被保留而安全续跑；没有取得 `task_id` 的当前请求则无法从本地判断远端是否已接受，不能根据一条 warning 直接重复提交。
+
+以下情况会有重复提交风险：
+
+- 对仍有 `.task` 的项目运行 `video --force`；`--force` 会忽略已有任务并重新提交；
+- 手动删除了仍在远端运行的 `.task` 文件；
+- 提交成功后程序在保存 `.task` 之前被强制终止，这种极小的异常窗口可能导致下一次无法识别旧任务。
+
+如果任务只是阻塞，建议先查询而不是强制重提：
+
+```sh
+python -m utils --root ./cs-engineer video-status
+python -m utils --root ./cs-engineer video-status --watch --download
+```
+
+当前没有单独的同步 API；即梦接口本身仍是异步任务。所谓“同步提交”由 CLI 的等待方式实现：不加 `--submit-only` 即可逐镜头提交并等待下载完成，前一个镜头完成后才处理下一个镜头。下载失败会自动重试，重试耗尽时 `.task` 会保留，重新运行普通 `video` 可继续下载，不会重新提交：
+
+```sh
+python -m utils --root ./cs-engineer video
+```
+
+它会复用已有 `.task` 并继续等待，也会复用已有 `.mp4`；只有没有本地任务或成品时才提交新任务。等待间隔和最长等待时间由 `video.poll_seconds`、`video.timeout_seconds` 配置。
 
 ## 文件与素材
 
 每部作品使用一个工作目录，默认是当前目录。可用 `python -m utils --root ./作品名` 隔离不同故事的输入、成品和日志。子目录会在写入时创建。
+
+文件和素材的详细命名、映射、章节拆分及排错规则见[文件与素材规范](files-and-materials.md)。特别注意：`input/02.txt` 不会自动成为 `image/characters/02/` 或 `image/environments/02/`；人物和环境目录名来自 `content/storyboard.json` 中的 `name`，视频镜头通过 `shots[].characters` 和 `shots[].environment` 精确引用这些名称。
 
 | 路径 | 内容 |
 | --- | --- |
@@ -53,6 +144,8 @@ python -m utils reference-upload --path input/角色/阿澈.png
 
 文本模型看到故事和可选素材的**相对路径**，不直接读取图片或听音频。建议按内容命名，例如 `input/角色/阿澈.png`。确认分镜中 `reference` 为 `角色/阿澈.png`，生成底图时才会送入参考图。即梦图片 4.0 的参考图字段是 `image_urls`，需要在配置中设置可访问的 `image.reference_url_template`；参考图必须是 PNG/JPEG 且不超过 15MB；未设置时请把 `reference` 留空。镜头的 `audio` 可填 `音频/开场.wav` 指定成品音轨；两种引用均相对 `input/`，不用时填空字符串。分镜中的环境、人物必须已定义，单镜时长为 4–15 整秒。
 
+视频提交日志会输出每个镜头解析到的人物、环境和实际首帧路径，例如 `镜头 006 映射：人物=小舟，环境=旧码头，首帧=image/characters/小舟/base.png`。如果人物底图不存在，程序会按 `shot.characters` 顺序尝试其他人物底图，最后尝试对应环境底图；`video.use_reference_image = false` 时不发送首帧。
+
 ## 模型配置
 
 默认配置在 `infra/config.toml`。建议复制为 `infra/local.toml` 后修改，并用 `python -m utils --config infra/local.toml` 启动。`--root` 不改变配置文件路径。
@@ -62,8 +155,8 @@ python -m utils reference-upload --path input/角色/阿澈.png
 | 配置节 | 接入方式与必要设置 |
 | --- | --- |
 | `text` | 默认 `gpt-6.3-astra`。`base_url` 留空时使用已登录的本机 `codex exec`，在临时目录以只读模式生成结构化分镜。填写后改为直接请求 `POST /responses`，默认读取 `OPENAI_API_KEY`。长文按 `chunk_chars` 分段，后段继承已有设定和末镜。 |
-| `image` | 即梦图片生成 4.0 异步接口。提交和查询均使用 `Action=CVSync2AsyncSubmitTask/CVSync2AsyncGetResult`，`model` 是 `jimeng_t2i_v40` 这类官方 `req_key`。文本字段为 `prompt`，参考图字段为 `image_urls`，输出使用 `image_urls` 或 `binary_data_base64`；程序内部轮询并立即下载图片。配置 `reference_upload_url_template` 后会先上传本地参考图，再使用 `reference_url_template` 生成公开 URL。`resolution` 和 `aspect_ratio` 会转换为官方 `width`、`height`，默认 `2K + 16:9`。详细参数见 [配置参数说明](config.md)。 |
-| `video` | 默认使用即梦 API_KEY：`base_url = "https://visual.volcengineapi.com"`、`env_key = "JM_KEY"`、`auth_scheme = "Bearer"`。提交接口为 `Action=CVSync2AsyncSubmitTask&Version=2022-08-31`，查询接口为 `Action=CVSync2AsyncGetResult&Version=2022-08-31`。`model` 不是自由显示名称，而是即梦的 `req_key`；3.0 Pro 默认是 `ti2v_v30_pro_jimeng`。请求文本使用 `prompt`，图生视频只发送一张首帧图到 `binary_data_base64`，默认优先使用第一个人物底图，没有人物时使用环境底图；`use_reference_image = false` 可强制文生视频。`frames = 0` 按镜头时长自动选择 `121`（5 秒）或 `241`（10 秒），也可直接配置这两个值；`aspect_ratio`、`resolution` 和 `seed` 也在配置中。3.0 Pro 官方不提供独立分辨率字段，输出尺寸由宽高比决定；切换到其他模型时，只有官方文档明确支持 `resolution` 才填写该字段。切换其他即梦视频版本时，将 `model` 改成该版本官方接口文档给出的 `req_key`，必要时同步调整 `frames`；如果版本使用不同请求协议，应新增 provider 适配而不是只改显示名称。 |
+| `image` | 即梦图片生成 4.0 异步接口。API Key 接入使用 `/api/common/v3/submit_task_v2` 和 `/api/common/v3/get_result_v2`，`model` 是 `jimeng_t2i_v40` 这类官方 `req_key`。文本字段为 `prompt`，参考图字段为 `image_urls`，输出使用 `image_urls` 或 `binary_data_base64`；程序内部轮询，结果 URL 失败会重试并回退到 base64。提交后的任务保存在 `image/**/base.task`，再次运行 `image` 会续传，`image --force` 才重新提交。配置 `reference_upload_url_template` 后会先上传本地参考图，再使用 `reference_url_template` 生成公开 URL。`resolution` 和 `aspect_ratio` 会转换为官方 `width`、`height`，默认 `2K + 16:9`。详细参数见 [配置参数说明](config.md)。 |
+| `video` | 默认使用即梦 API_KEY：`base_url = "https://openapi.cv.volces.com"`、`env_key = "JM_KEY"`、`auth_scheme = "Bearer"`。提交和查询分别使用 `/api/common/v3/submit_task_v2`、`/api/common/v3/get_result_v2`。`model` 不是自由显示名称，而是即梦的 `req_key`；3.0 Pro 默认是 `jimeng_ti2v_v30_pro`。请求文本使用 `prompt`，图生视频只发送一张首帧图到 `binary_data_base64`，默认优先使用第一个人物底图，没有人物时使用环境底图；`use_reference_image = false` 可强制文生视频。`frames = 0` 按镜头时长自动选择 `121`（5 秒）或 `241`（10 秒），也可直接配置这两个值；`aspect_ratio`、`resolution` 和 `seed` 也在配置中。3.0 Pro 官方不提供独立分辨率字段，输出尺寸由宽高比决定；切换到其他模型时，将 `model` 改成目标文档给出的 `req_key`，必要时同步调整 `frames`；如果版本使用不同请求协议，应新增 provider 适配而不是只改显示名称。 |
 | `audio` | 配置 `model`、`base_url`、`voice` 和 `AUDIO_API_KEY`，使用 `POST /audio/speech` 返回 WAV。`mux = false` 时只保存独立音频。 |
 
 分镜走 Codex CLI 或 Responses 协议。图片、视频和音频均由 `infra/media.py` 适配；图片和视频的即梦任务使用异步提交/查询协议。更换为不兼容的服务时需适配 `infra/media.py`，不能仅改模型名。
@@ -72,6 +165,6 @@ python -m utils reference-upload --path input/角色/阿澈.png
 
 ## 续跑与修改
 
-已有分镜、底图、视频和 WAV 按路径复用，不自动判断内容是否过期。视频任务提交后在 `video/` 暂存同编号 `.task` 文件，网络中断、超时或取消查询后都可运行 `python -m utils video-status --watch --download` 继续查询。合成失败不会丢失已保存的 WAV，修复后再运行 `audio` 即可。
+已有分镜、底图、视频和 WAV 按路径复用，不自动判断内容是否过期。视频任务提交后在 `video/` 暂存同编号 `.task` 文件，网络中断、超时或取消查询后都可运行 `python -m utils video-status --watch --download` 继续查询。除非明确要重新生成，否则不要对存在 `.task` 的视频运行 `video --force`。合成失败不会丢失已保存的 WAV，修复后再运行 `audio` 即可。
 
 修改原文后用 `python -m utils storyboard --force` 重新编写；手工调整分镜后用 `python -m utils --dry-run` 校验，再对受影响的阶段分别执行 `image --force`、`video --force`、`audio --force`。`--force` 会重新调用该阶段的所有模型，**不要在希望保留手工分镜时对整个流程使用 `--force`**。仅重做单镜时，先移走该编号的旧输出和失效任务文件，再运行对应阶段。

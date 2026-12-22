@@ -8,6 +8,14 @@ import httpx
 from .config import Endpoint, Text
 
 
+class APIRequestError(RuntimeError):
+    def __init__(self, message: str, status_code: int, code=None, request_id: str = ""):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.request_id = request_id
+
+
 def request(endpoint: Endpoint, route: str, body=None, params=None, method=None) -> httpx.Response:
     url = endpoint.base_url.rstrip("/") + route
     response = httpx.request(
@@ -19,7 +27,29 @@ def request(endpoint: Endpoint, route: str, body=None, params=None, method=None)
         timeout=300,
     )
     if not response.is_success:
-        raise RuntimeError(f"{endpoint.model} {route}: HTTP {response.status_code}，请检查模型 ID、接口和权限")
+        detail = ""
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            parts = [
+                f"{key}={payload[key]}"
+                for key in ("code", "message", "request_id")
+                if payload.get(key) not in (None, "")
+            ]
+            if parts:
+                detail = "，" + ", ".join(parts)
+        if not detail and response.text.strip():
+            detail = f"，响应={response.text.strip()[:300]}"
+        code = payload.get("code") if isinstance(payload, dict) else None
+        request_id = payload.get("request_id", "") if isinstance(payload, dict) else ""
+        raise APIRequestError(
+            f"{endpoint.model} {route}: HTTP {response.status_code}{detail}",
+            status_code=response.status_code,
+            code=code,
+            request_id=request_id,
+        )
     return response
 
 

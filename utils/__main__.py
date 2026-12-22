@@ -55,6 +55,7 @@ def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
         cancel_video(root, shot=shot, task_id=task_id, cancel_all=cancel_all)
         return
     inputs = Inputs.scan(root / "input")
+    logging.info("项目根目录：%s，输入目录：%s", root, root / "input")
     logging.info("输入：%d 个文本，%d 张图片，%d 段音频", len(inputs.texts), len(inputs.images), len(inputs.audio))
     script = root / "content" / "storyboard.json"
     if stage in ("run", "storyboard") and (force or not script.is_file()):
@@ -132,7 +133,7 @@ def main():
         for detail in error.errors(include_input=False):
             logging.error("配置或分镜字段 %s：%s", detail["loc"], detail["msg"])
     except httpx.HTTPError as error:
-        logging.error("网络请求或下载失败：%s", type(error).__name__)
+        logging.error("网络请求或下载失败：%s: %s", type(error).__name__, error)
     except subprocess.TimeoutExpired:
         logging.error("本地模型或音视频处理超时")
     except KeyboardInterrupt:

@@ -7,7 +7,7 @@ chunk_chars = 12000
 [image]
 provider = "jimeng"
 model = "jimeng_t2i_v40"
-base_url = "https://visual.volcengineapi.com"
+base_url = "https://openapi.cv.volces.com"
 env_key = "JM_KEY"
 auth_scheme = "Bearer"
 poll_seconds = 5
@@ -30,9 +30,9 @@ reference_upload_field = "file"
 
 [video]
 provider = "jimeng"
-# 使用即梦官方接口文档中的 req_key；3.0 Pro 为 ti2v_v30_pro_jimeng。
-model = "ti2v_v30_pro_jimeng"
-base_url = "https://visual.volcengineapi.com"
+# 使用即梦官方接口文档中的 req_key；3.0 Pro 为 jimeng_ti2v_v30_pro。
+model = "jimeng_ti2v_v30_pro"
+base_url = "https://openapi.cv.volces.com"
 env_key = "JM_KEY"
 auth_scheme = "Bearer"
 generate_audio = false

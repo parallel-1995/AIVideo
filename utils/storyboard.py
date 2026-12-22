@@ -2,7 +2,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,13 +12,14 @@ from infra.config import Text
 
 @dataclass
 class Inputs:
+    directory: Optional[Path] = None
     texts: List[Path] = field(default_factory=list)
     images: dict = field(default_factory=dict)
     audio: dict = field(default_factory=dict)
 
     @classmethod
     def scan(cls, directory: Path):
-        inputs = cls()
+        inputs = cls(directory=directory)
         for path in sorted(directory.rglob("*")):
             relative = path.relative_to(directory)
             if any(part.startswith(".") for part in relative.parts) or path.is_symlink() or not path.is_file():
@@ -35,7 +36,8 @@ class Inputs:
     def chunks(self, limit):
         text = "\n\n".join(path.read_text(encoding="utf-8-sig").strip() for path in self.texts).strip()
         if not text:
-            raise ValueError("请在 input/ 下放入非空的 UTF-8 .txt 或 .md 故事文件")
+            directory = self.directory or Path("input")
+            raise ValueError(f"请在 {directory}/ 下放入非空的 UTF-8 .txt 或 .md 故事文件")
         start = 0
         while start < len(text):
             end = start + limit
