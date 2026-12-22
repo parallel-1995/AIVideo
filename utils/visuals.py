@@ -1,0 +1,134 @@
+import logging
+import time
+from pathlib import Path
+from typing import Optional
+
+from infra.config import Image, Video
+from infra.media import download_video, generate_image, image_format, query_video, submit_video
+
+from .files import save, writing
+from .storyboard import Inputs, Shot, Storyboard
+
+
+def base_image(folder: Path) -> Optional[Path]:
+    return next((folder / name for name in ("base.png", "base.jpeg", "base.jpg", "base.webp")
+                 if (folder / name).is_file()), None)
+
+
+def images(root: Path, board: Storyboard, inputs: Inputs, endpoint: Image, force: bool) -> None:
+    for group, asset in board.assets():
+        folder = root / "image" / group / asset.name
+        previous = base_image(folder)
+        if previous and not force:
+            logging.info("复用底图：%s", previous.relative_to(root))
+            continue
+        composition = ("单人全身角色定妆照，正面自然站姿，素色背景，清晰展示面貌与服装。"
+                       if group == "characters" else "场景标准全景，无人，清晰展示空间关系、地标与光影。")
+        prompt = f"{board.style}。{composition}{asset.name}：{asset.prompt}。无文字、无拼贴。"
+        logging.info("生成底图：%s", asset.name)
+        reference = inputs.images.get(asset.reference)
+        data = generate_image(endpoint, prompt, reference, asset.reference)
+        target = folder / f"base.{image_format(data)}"
+        save(target, data)
+        if previous and previous != target:
+            previous.unlink()
+
+
+def _reference(root: Path, shot: Shot) -> Optional[Path]:
+    for name in shot.characters:
+        image = base_image(root / "image" / "characters" / name)
+        if image:
+            return image
+    return base_image(root / "image" / "environments" / shot.environment)
+
+
+def _prompt(board: Storyboard, shot: Shot, reference: Optional[Path]) -> str:
+    people = "、".join(shot.characters) if shot.characters else "无人物"
+    image_hint = "首帧图中的主体保持一致。" if reference else ""
+    return (f"{board.style}。人物：{people}。环境：{shot.environment}。"
+            f"画面动作：{shot.visual}。镜头运动：{shot.camera}。{image_hint}"
+            "保持人物外观、服装和空间关系稳定，不添加字幕、标题或水印。"
+            f"环境音提示：{shot.sound}。对白或旁白内容：{shot.narration or '无'}。")
+
+
+def videos(root: Path, board: Storyboard, endpoint: Video, force: bool, wait: bool = True) -> None:
+    for number, shot in enumerate(board.shots, 1):
+        target = root / "video" / f"{number:03}.mp4"
+        task = target.with_suffix(".task")
+        cancelled = target.with_suffix(".cancelled")
+        if cancelled.is_file() and not force:
+            logging.warning("跳过已本地取消的视频任务：%s", target.name)
+            continue
+        if force:
+            cancelled.unlink(missing_ok=True)
+        if task.is_file() and not force:
+            task_id = task.read_text(encoding="utf-8").strip()
+        elif target.is_file() and not force:
+            logging.info("复用视频：%s", target.name)
+            continue
+        else:
+            reference = _reference(root, shot) if endpoint.use_reference_image else None
+            if reference:
+                logging.info("使用即梦首帧：%s", reference.relative_to(root))
+            prompt = _prompt(board, shot, reference)
+            task_id = submit_video(endpoint, prompt, [reference] if reference else [], shot.duration)
+            save(task, task_id.encode())
+            logging.info("已提交异步视频任务：%s -> %s", target.name, task_id)
+        if not wait:
+            continue
+        logging.info("等待视频：%s，任务 %s", target.name, task_id)
+        with writing(target) as temporary:
+            download_video(endpoint, task_id, temporary)
+        task.unlink(missing_ok=True)
+        logging.info("视频完成：%s", target.relative_to(root))
+
+
+def video_status(root: Path, endpoint: Video, watch: bool = False, download: bool = False,
+                 interval: Optional[int] = None) -> None:
+    interval = interval or endpoint.poll_seconds
+    tasks = sorted((root / "video").glob("*.task"))
+    if not tasks:
+        logging.info("没有待查询的 .task 文件")
+        return
+    while True:
+        pending = False
+        for task in tasks:
+            if not task.is_file():
+                continue
+            target = task.with_suffix(".mp4")
+            cancelled = task.with_suffix(".cancelled")
+            task_id = task.read_text(encoding="utf-8").strip()
+            if cancelled.is_file():
+                logging.info("%s: local-cancelled (%s)", target.name, task_id)
+                continue
+            result = query_video(endpoint, task_id)
+            logging.info("%s: %s (%s)", target.name, result["status"], task_id)
+            if result["status"] == "succeeded" and download:
+                with writing(target) as temporary:
+                    download_video(endpoint, task_id, temporary)
+                task.unlink(missing_ok=True)
+                logging.info("已下载：%s", target.relative_to(root))
+            elif result["status"] == "pending":
+                pending = True
+            elif result["status"] == "failed":
+                logging.error("%s 任务失败：%s", target.name, result["message"] or result["remote_status"])
+        if not watch or not pending:
+            return
+        time.sleep(interval)
+
+
+def cancel_video(root: Path, shot: Optional[int] = None, task_id: Optional[str] = None,
+                 cancel_all: bool = False) -> None:
+    tasks = sorted((root / "video").glob("*.task"))
+    selected = []
+    for task in tasks:
+        current_id = task.read_text(encoding="utf-8").strip()
+        current_shot = int(task.stem)
+        if cancel_all or (shot is not None and current_shot == shot) or (task_id and current_id == task_id):
+            selected.append((task, current_id))
+    if not selected:
+        raise ValueError("没有匹配的 .task；用 --shot、--task-id 或 --all 指定任务")
+    for task, current_id in selected:
+        marker = task.with_suffix(".cancelled")
+        save(marker, current_id.encode())
+        logging.warning("已本地取消查询：%s (%s)；即梦远端任务不会因此撤回", task.name, current_id)

@@ -1,0 +1,31 @@
+{
+  "style": "手绘水彩，冷蓝海雾与暖色灯光对比，细腻纸张纹理",
+  "characters": [
+    {"name": "阿澈", "prompt": "年轻守灯人，短黑发，靛青雨衣，腰系铜钥匙", "reference": ""}
+  ],
+  "environments": [
+    {"name": "塔顶", "prompt": "白塔顶层的弧形玻璃窗，铜质灯座，窗外是薄雾笼罩的海面", "reference": ""}
+  ],
+  "shots": [
+    {
+      "duration": 6,
+      "characters": ["阿澈"],
+      "environment": "塔顶",
+      "visual": "阿澈在铜质灯座旁展开纸船，露出一条蜡笔画的鲸鱼。",
+      "camera": "从肩后中景缓推至手中画纸特写",
+      "narration": "是妹妹画的鲸鱼。",
+      "sound": "潮声、纸张展开的窸窣声",
+      "audio": ""
+    },
+    {
+      "duration": 5,
+      "characters": ["阿澈"],
+      "environment": "塔顶",
+      "visual": "阿澈把油灯举到窗前，玻璃上映出他的笑容。",
+      "camera": "侧面近景随灯上移，焦点转到玻璃倒影",
+      "narration": "我在这儿。",
+      "sound": "远处的雾笛",
+      "audio": ""
+    }
+  ]
+}

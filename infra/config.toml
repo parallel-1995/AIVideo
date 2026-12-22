@@ -1,0 +1,55 @@
+[text]
+model = "gpt-6.3-astra"
+base_url = ""
+env_key = "OPENAI_API_KEY"
+chunk_chars = 12000
+
+[image]
+provider = "jimeng"
+model = "jimeng_t2i_v40"
+base_url = "https://visual.volcengineapi.com"
+env_key = "JM_KEY"
+auth_scheme = "Bearer"
+poll_seconds = 5
+timeout_seconds = 900
+resolution = "2K"
+aspect_ratio = "16:9"
+scale = 0.5
+force_single = true
+seed = -1
+# 即梦 4.0 参考图字段是 image_urls。若使用本地 input 图片，请填写可被即梦访问的 URL 模板；
+# 支持 {path}（相对路径）和 {name}（文件名），留空则不允许发送本地参考图。
+reference_url_template = ""
+# 可选的上传地址模板。配置后，image 阶段会先上传本地参考图，再把公开 URL 放入 image_urls。
+# 推荐使用对象存储的预签名 PUT URL；也支持 POST multipart 上传。
+reference_upload_url_template = ""
+reference_upload_method = "PUT"
+reference_upload_env_key = ""
+reference_upload_auth_scheme = "Bearer"
+reference_upload_field = "file"
+
+[video]
+provider = "jimeng"
+# 使用即梦官方接口文档中的 req_key；3.0 Pro 为 ti2v_v30_pro_jimeng。
+model = "ti2v_v30_pro_jimeng"
+base_url = "https://visual.volcengineapi.com"
+env_key = "JM_KEY"
+auth_scheme = "Bearer"
+generate_audio = false
+poll_seconds = 5
+timeout_seconds = 1800
+# 3.0 Pro 的输出尺寸由 aspect_ratio 决定，官方接口没有独立 resolution 字段，保持为空。
+# 切换到官方明确支持 resolution 的视频模型时可填写对应值并透传。
+resolution = ""
+# 0 按镜头时长自动选择 121（约 5 秒）或 241（约 10 秒）。
+frames = 0
+aspect_ratio = "16:9"
+seed = -1
+use_reference_image = true
+
+[audio]
+model = ""
+base_url = ""
+env_key = "AUDIO_API_KEY"
+voice = ""
+mux = true
