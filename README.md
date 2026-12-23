@@ -22,6 +22,29 @@ python -m utils video --submit-only
 python -m utils video-status --watch --download
 ```
 
+## Content 分镜 skills
+
+分镜阶段默认启用项目内置的六个制作 skills，覆盖叙事节拍、影视镜头语法、资产连续性、图像/视频提示词、声音设计和质量门。skill 是版本化的 Markdown 提示模块，不会下载外部代码，也不依赖付费服务。
+
+默认选择来自 `infra/config.toml` 的 `[text].skills`。命令行 `--skills` 会覆盖本次运行的配置，`none` 关闭额外 skill，`all` 启用发现到的全部 skill。已有分镜需要加 `--force` 才会重新应用 skill。
+
+查看可用 skill：
+
+```sh
+python -m utils --list-skills
+```
+
+临时选择 skill 或关闭 skill：
+
+```sh
+python -m utils storyboard --force --skills narrative-structure,continuity,quality-gate
+python -m utils storyboard --skills none
+```
+
+在作品目录中创建 `skills/`，放入与内置 skill 同名的 Markdown 文件即可覆盖它。也可以使用 `--skills-dir ./my-skills` 指定目录。文件名是不带 `.md` 的 skill ID，第一行标题用于显示，其余正文作为模型规则。这样可以把经过审核的开源工作流规范整理成项目自己的 skill，而无需把第三方仓库作为运行时依赖。
+
+可参考的免费开源工作流包括 [WonderUnit/Storyboarder](https://github.com/wonderunit/storyboarder)、[ComfyUI](https://github.com/comfyanonymous/ComfyUI) 和 [MoviePy](https://github.com/Zulko/moviepy)。项目只建议把其中适合分镜文本阶段的规则整理后纳入 skill，不会自动下载或执行第三方仓库。
+
 如果作品放在自定义目录（例如 `cs-engineer/`），请始终从包含 `utils/` 的项目根目录执行，并在每个阶段带上同一个 `--root`：
 
 ```sh

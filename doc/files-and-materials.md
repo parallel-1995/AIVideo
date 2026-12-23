@@ -23,6 +23,7 @@ image/environments/02/
     {"name": "塔顶", "prompt": "白塔顶层的弧形玻璃窗", "reference": ""},
     {"name": "旧码头", "prompt": "雾中的木质旧码头，系泊小船", "reference": ""}
   ],
+  "skills": ["narrative-structure", "cinematic-language", "continuity"],
   "shots": [
     {
       "duration": 6,
@@ -46,6 +47,8 @@ image/environments/旧码头/base.png
 ```
 
 因此，**人物和环境的配置位置是分镜 JSON，不是 `input/02.txt` 的文件名**。
+
+`skills` 是生成该文件时实际启用的 skill ID，便于复现和审稿。旧版手工分镜可以省略它。新版本镜头还可以填写 `beat`、`shot_size`、`transition` 和 `continuity`，这些字段用于记录节拍、景别、剪辑衔接和下一镜需要保持的状态，旧版镜头省略时仍可正常执行。
 
 ## 多个输入文本如何工作
 

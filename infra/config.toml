@@ -3,6 +3,10 @@ model = "gpt-6.3-astra"
 base_url = ""
 env_key = "OPENAI_API_KEY"
 chunk_chars = 12000
+# content 分镜生成默认启用的制作 skill。可删减，也可使用 --skills 临时覆盖。
+skills = ["narrative-structure", "cinematic-language", "continuity", "visual-prompt", "sound-design", "quality-gate"]
+# 作品目录下的同名 Markdown 文件会覆盖内置版本，留空则只使用内置 skill。
+skill_dir = "skills"
 
 [image]
 provider = "jimeng"

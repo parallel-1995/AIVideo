@@ -13,13 +13,32 @@ from infra.media import upload_reference_image
 from .audio import audio
 from .files import save
 from .storyboard import Inputs, Storyboard, storyboard
+from .skills import describe_skills, select_skills
 from .visuals import cancel_video, images, video_status, videos
+
+
+def _parse_skills(value):
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return []
+    if value.lower() in {"all", "none"}:
+        return [value.lower()]
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _resolve_skills_dir(root: Path, skills_dir: Path = None):
+    if skills_dir is None:
+        return None
+    return skills_dir if skills_dir.is_absolute() else root / skills_dir
 
 
 def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
         submit_only: bool = False, watch: bool = False, download: bool = False,
         shot: int = None, task_id: str = None, cancel_all: bool = False,
-        reference_path: Path = None, reference_name: str = None):
+        reference_path: Path = None, reference_name: str = None,
+        skill_ids=None, skills_dir: Path = None):
     if stage == "reference-upload":
         if dry_run:
             logging.info("仅检查，不上传参考图")
@@ -57,13 +76,23 @@ def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
     inputs = Inputs.scan(root / "input")
     logging.info("项目根目录：%s，输入目录：%s", root, root / "input")
     logging.info("输入：%d 个文本，%d 张图片，%d 段音频", len(inputs.texts), len(inputs.images), len(inputs.audio))
+    selected_skills = None
+    resolved_skills_dir = _resolve_skills_dir(root, skills_dir)
+    if stage in ("run", "storyboard"):
+        selected_skills = select_skills(
+            config.text.skills if skill_ids is None else skill_ids,
+            [resolved_skills_dir] if resolved_skills_dir else (
+                [root / config.text.skill_dir] if config.text.skill_dir else []
+            ),
+        )
+        logging.info("分镜 skill：%s", ", ".join(skill.id for skill in selected_skills) or "无")
     script = root / "content" / "storyboard.json"
     if stage in ("run", "storyboard") and (force or not script.is_file()):
         if dry_run:
             count = sum(1 for _ in inputs.chunks(config.text.chunk_chars))
             logging.info("预计分 %d 段生成分镜，模型：%s", count, config.text.model)
             return
-        board = storyboard(inputs, config.text)
+        board = storyboard(inputs, config.text, skills=skill_ids, skills_dir=resolved_skills_dir)
         save(script, (board.model_dump_json(indent=2) + "\n").encode())
     else:
         if not script.is_file():
@@ -107,6 +136,9 @@ def main():
     parser.add_argument("--all", dest="cancel_all", action="store_true", help="video-cancel 取消所有本地任务查询")
     parser.add_argument("--path", type=Path, help="reference-upload 要上传的本地参考图")
     parser.add_argument("--name", help="参考图在 URL 模板中的相对名称，默认使用 --path 相对 --root 的路径")
+    parser.add_argument("--skills", help="分镜 skill ID，逗号分隔；支持 all 或 none，默认使用配置")
+    parser.add_argument("--skills-dir", type=Path, help="自定义分镜 skill 目录，文件名即 skill ID")
+    parser.add_argument("--list-skills", action="store_true", help="列出内置和自定义分镜 skill")
     args = parser.parse_args()
     if args.submit_only and args.stage != "video":
         parser.error("--submit-only 只能用于 video 阶段")
@@ -120,6 +152,11 @@ def main():
                         handlers=[logging.StreamHandler(), logging.FileHandler(log, encoding="utf-8")])
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.info("阶段：%s，日志：%s", args.stage, log)
+    if args.list_skills:
+        skills_dir = _resolve_skills_dir(root, args.skills_dir)
+        for line in describe_skills([skills_dir] if skills_dir else [root / "skills"]):
+            print(line)
+        return 0
     try:
         config = Config.load(args.config)
         if args.dry_run:
@@ -127,7 +164,8 @@ def main():
                          config.video.model or "未配置", config.audio.model or "未配置")
         run(root, config, args.stage, args.force, args.dry_run, args.submit_only,
             args.watch, args.download, args.shot, args.task_id, args.cancel_all,
-            args.path, args.name)
+            args.path, args.name, skill_ids=_parse_skills(args.skills),
+            skills_dir=args.skills_dir)
         return 0
     except ValidationError as error:
         for detail in error.errors(include_input=False):

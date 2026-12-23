@@ -1,5 +1,6 @@
 {
   "style": "手绘水彩，冷蓝海雾与暖色灯光对比，细腻纸张纹理",
+  "skills": ["narrative-structure", "cinematic-language", "continuity", "visual-prompt", "sound-design", "quality-gate"],
   "characters": [
     {"name": "阿澈", "prompt": "年轻守灯人，短黑发，靛青雨衣，腰系铜钥匙", "reference": ""}
   ],
@@ -13,6 +14,10 @@
       "environment": "塔顶",
       "visual": "阿澈在铜质灯座旁展开纸船，露出一条蜡笔画的鲸鱼。",
       "camera": "从肩后中景缓推至手中画纸特写",
+      "beat": "发现与妹妹有关的线索",
+      "shot_size": "肩后中景至特写",
+      "transition": "切",
+      "continuity": "阿澈仍站在灯座旁，手里拿着展开的纸船",
       "narration": "是妹妹画的鲸鱼。",
       "sound": "潮声、纸张展开的窸窣声",
       "audio": ""
@@ -23,6 +28,10 @@
       "environment": "塔顶",
       "visual": "阿澈把油灯举到窗前，玻璃上映出他的笑容。",
       "camera": "侧面近景随灯上移，焦点转到玻璃倒影",
+      "beat": "做出回应",
+      "shot_size": "侧面近景",
+      "transition": "动作切",
+      "continuity": "油灯被举到窗前",
       "narration": "我在这儿。",
       "sound": "远处的雾笛",
       "audio": ""

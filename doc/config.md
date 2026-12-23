@@ -28,6 +28,10 @@ python -m utils --config infra/local.toml --dry-run
 | `base_url` | 空 | 为空时使用本机 `codex exec`；填写后请求 `POST /responses`。 |
 | `env_key` | `OPENAI_API_KEY` | 直接请求文本 API 时读取的环境变量。 |
 | `chunk_chars` | `12000` | 长故事分段长度。 |
+| `skills` | 内置六项 | 分镜提示 skill ID 列表。可在命令行用 `--skills` 临时覆盖，支持 `all` 和 `none`。 |
+| `skill_dir` | `skills` | 作品目录下的自定义 skill 目录。同名 Markdown 文件会覆盖内置版本，留空则不加载自定义目录。 |
+
+内置 skill 通过 `skills/*.md` 管理，包含叙事节拍、影视镜头语法、资产连续性、图像与视频提示词、声音设计和质量门。它们是本地提示模块，运行时不拉取 GitHub 代码，因此适合离线和可复现的生成流程。需要引入外部免费开源项目中的规范时，可以把审核后的规则整理为同样格式的 Markdown，再放入 `skill_dir`，不必增加 Python 依赖。
 
 ## `image`
 

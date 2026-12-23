@@ -21,6 +21,59 @@ python -m utils video-status --watch --download
 python -m utils audio
 ```
 
+## 分镜 skills
+
+分镜阶段默认加载 `skills/` 中的内置模块。当前模块分别处理叙事节拍、镜头语法、连续性、画面提示词、声音设计和输出质量检查。它们只参与文本模型提示词，图片、视频和音频阶段的接口不受影响。
+
+### 每个 skill 的作用
+
+| skill | 主要关注点 | 生成收益 |
+| --- | --- | --- |
+| `narrative-structure` | 从原文提取目标、阻碍、选择和情绪转折 | 保留关键因果，让一个镜头承担一个清晰的叙事节拍，减少流水账镜头 |
+| `cinematic-language` | 景别、机位、视线、180 度轴线、30 度规则和运镜动机 | 让镜头更像可拍摄的分镜，减少无理由跳轴和景别突变 |
+| `continuity` | 人物外观、服装、道具、光线、空间和上一镜状态 | 建立跨镜头制作圣经，提升角色和场景的一致性 |
+| `visual-prompt` | 主体、动作、构图、材质、光线和起止画面 | 把抽象形容词转换为图片和视频模型更容易执行的画面描述 |
+| `sound-design` | 环境声、动作音效、声音桥、对白和现成音频引用 | 让声音与画面动作对应，避免把音效误写成台词 |
+| `quality-gate` | 时长、引用、重复镜头、对白长度和 JSON 结构 | 在返回模型结果前进行自检，降低无法生成或无法执行的分镜比例 |
+
+### 自动选择和手动选择
+
+默认配置文件中的 `[text].skills` 会自动选择六个内置 skill。运行 `storyboard` 或首次运行 `run` 时，程序会将选中的 skill 加入文本模型提示词。已有 `content/storyboard.json` 时，普通命令会复用现有分镜，skill 不会改写它。修改 skill 选择后需要使用 `--force` 重新生成分镜。
+
+```sh
+# 使用配置中的默认六项
+python -m utils storyboard --force
+
+# 本次只使用指定的三项，覆盖配置文件
+python -m utils storyboard --force \
+  --skills narrative-structure,continuity,quality-gate
+
+# 本次关闭额外 skill，只保留基础导演提示词
+python -m utils storyboard --force --skills none
+
+# 使用内置和自定义目录中发现的全部 skill
+python -m utils storyboard --force --skills all
+```
+
+配置文件中的 `skills` 是长期默认值。将它设为空数组可以关闭默认 skill，也可以写入自定义 ID。命令行的 `--skills` 优先级更高，只影响当前命令。`--skills-dir` 只改变发现 skill 的目录，不会自动启用其中新增的 ID。作品目录的 `skills/` 中如果存在与内置 skill 同名的文件，会自动覆盖该 skill 的正文。
+
+生成后的 `content/storyboard.json` 顶层 `skills` 字段会保存本次真正启用的 ID，方便复盘和复现。
+
+列出 skill：
+
+```sh
+python -m utils --list-skills
+```
+
+一次生成中临时选择 skill：
+
+```sh
+python -m utils --root ./cs-engineer storyboard --force \
+  --skills narrative-structure,cinematic-language,continuity,quality-gate
+```
+
+`--skills all` 会启用发现到的全部 skill，`--skills none` 会关闭额外 skill。默认选择来自 `infra/config.toml` 的 `[text].skills`。作品目录中的 `skills/` 会覆盖同 ID 的内置 Markdown 文件，也可以用 `--skills-dir` 指向另一个经过审核的 skill 目录。未知 ID 会在请求模型前报错，避免静默使用错误的规则。
+
 ## 自定义作品目录
 
 `--root` 指定一部作品的工作目录。程序会在该目录下读取 `input/`，并写入 `content/`、`image/`、`video/`、`audio/` 和 `log/`。命令应从包含 `utils/` 和 `infra/` 的项目根目录执行；建议在每个阶段重复使用同一个 `--root`。

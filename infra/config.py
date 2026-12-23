@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Literal
+from typing import List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -32,6 +32,16 @@ class Endpoint(BaseModel):
 
 class Text(Endpoint):
     chunk_chars: int = Field(gt=0)
+    # 分镜生成的提示技能。配置中可按需删减或增加作品目录中的自定义 skill。
+    skills: List[str] = Field(default_factory=lambda: [
+        "narrative-structure",
+        "cinematic-language",
+        "continuity",
+        "visual-prompt",
+        "sound-design",
+        "quality-gate",
+    ])
+    skill_dir: str = "skills"
 
 
 class Image(Endpoint):
