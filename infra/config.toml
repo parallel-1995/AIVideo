@@ -9,22 +9,23 @@ skills = ["narrative-structure", "cinematic-language", "continuity", "visual-pro
 skill_dir = "skills"
 
 [image]
-provider = "jimeng"
-model = "jimeng_t2i_v40"
-base_url = "https://openapi.cv.volces.com"
-env_key = "JM_KEY"
+provider = "kling"
+model = "kling-image-4.0"
+base_url = "https://api-beijing.klingai.com"
+env_key = "KLING_KEY"
 auth_scheme = "Bearer"
 poll_seconds = 5
 timeout_seconds = 900
-resolution = "2K"
+# Kling Image 4.0 的官方最低分辨率是 2k。图片接口没有 720p 枚举。
+resolution = "2k"
 aspect_ratio = "16:9"
 scale = 0.5
 force_single = true
 seed = -1
-# 即梦 4.0 参考图字段是 image_urls。若使用本地 input 图片，请填写可被即梦访问的 URL 模板；
+# Kling 图片参考图字段是 refer_image.url。若使用本地 input 图片，请填写可被 Kling 访问的 URL 模板；
 # 支持 {path}（相对路径）和 {name}（文件名），留空则不允许发送本地参考图。
 reference_url_template = ""
-# 可选的上传地址模板。配置后，image 阶段会先上传本地参考图，再把公开 URL 放入 image_urls。
+# 可选的上传地址模板。配置后，image 阶段会先上传本地参考图，再把公开 URL 放入 Kling refer_image.url。
 # 推荐使用对象存储的预签名 PUT URL；也支持 POST multipart 上传。
 reference_upload_url_template = ""
 reference_upload_method = "PUT"
@@ -33,19 +34,19 @@ reference_upload_auth_scheme = "Bearer"
 reference_upload_field = "file"
 
 [video]
-provider = "jimeng"
-# 使用即梦官方接口文档中的 req_key；3.0 Pro 为 jimeng_ti2v_v30_pro。
-model = "jimeng_ti2v_v30_pro"
-base_url = "https://openapi.cv.volces.com"
-env_key = "JM_KEY"
+provider = "kling"
+model = "kling-4.0-flash"
+# 对比 Kling 4.0 全能视频时可将上面的 model 替换为下一行；当前适配器仅实现 Flash 首帧图生视频：
+# model = "kling-4.0"
+base_url = "https://api-beijing.klingai.com"
+env_key = "KLING_KEY"
 auth_scheme = "Bearer"
 generate_audio = false
 poll_seconds = 5
 timeout_seconds = 1800
-# 3.0 Pro 的输出尺寸由 aspect_ratio 决定，官方接口没有独立 resolution 字段，保持为空。
-# 切换到官方明确支持 resolution 的视频模型时可填写对应值并透传。
-resolution = ""
-# 0 按镜头时长自动选择 121（约 5 秒）或 241（约 10 秒）。
+# Kling 4.0 Flash 图生视频官方只支持 720p。
+resolution = "720p"
+# Kling 使用秒数，镜头时长会直接映射到 4-15 秒。
 frames = 0
 aspect_ratio = "16:9"
 seed = -1

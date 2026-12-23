@@ -9,11 +9,13 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 cp doc/example.txt input/01.txt
-export JM_KEY='your-jimeng-api-key'
+export KLING_KEY='your-kling-api-key'
 python -m utils --dry-run
 ```
 
-默认配置接入即梦图片生成 4.0 和视频生成 3.0 Pro，使用 API Key 环境变量 `JM_KEY`。视频采用异步任务：
+默认配置接入 Kling Image 4.0 和 Kling 4.0 Flash，使用 API Key 环境变量 `KLING_KEY`。视频采用异步任务：
+
+图片和视频模型通过 `infra/providers.py` 的 provider 适配层接入。每个图片或视频配置节独立指定 `provider`、`model`、`base_url` 和 `env_key`，可以同时保留 Kling 与即梦配置，新增模型时只需增加适配器，不必改动任务轮询和素材流程。
 
 ```sh
 python -m utils storyboard
@@ -21,6 +23,16 @@ python -m utils image
 python -m utils video --submit-only
 python -m utils video-status --watch --download
 ```
+
+只重生成指定底图时，使用 `image` 阶段的筛选参数。筛选参数会自动强制重生成选中的底图，其他人物和场景继续复用：
+
+```sh
+python -m utils --root ./cs-engineer image --character 陈序
+python -m utils --root ./cs-engineer image --environment 豪宅客厅
+python -m utils --root ./cs-engineer image --character 陈序 --environment 豪宅客厅
+```
+
+`--character` 和 `--environment` 可以重复指定。它们只允许用于 `image` 阶段，避免完整 `run` 使用尚未重生成的其他底图。
 
 ## Content 分镜 skills
 
@@ -65,12 +77,12 @@ python -m utils --root ./cs-engineer video-status --watch --download
 python -m utils reference-upload --path input/角色/阿澈.png
 ```
 
-配置了上传地址后，`python -m utils image` 会在发送 `image_urls` 前自动上传分镜引用的本地图片。
+配置了上传地址后，`python -m utils image` 会在发送 Kling `refer_image.url` 前自动上传分镜引用的本地图片；旧即梦适配会使用它的 `image_urls` 字段。
 如果 `reference_url_template` 本身就是可写的 PUT/POST 地址，可以省略 `reference_upload_url_template`；否则应分别配置上传地址和公开访问地址。
 
 图片任务在网络中断后会保留 `image/**/base.task`，再次运行 `image` 会继续查询并下载；只有使用 `image --force` 才会放弃旧任务并重新提交。
 
-视频查询可用 `Ctrl-C` 停止本地轮询；使用 `python -m utils video-cancel --shot 1`、`--task-id <task_id>` 或 `--all` 标记本地取消。远端任务是否继续运行由即梦服务决定。
+视频查询可用 `Ctrl-C` 停止本地轮询；使用 `python -m utils video-cancel --shot 1`、`--task-id <task_id>` 或 `--all` 标记本地取消。远端任务是否继续运行由 Kling 服务决定。
 
 视频默认是“提交后等待完成”的串行模式；`video --submit-only` 才是只提交异步任务。重复运行 `video --submit-only` 会复用已有的 `video/编号.task` 或 `video/编号.mp4`，不会重复提交。视频提交遇到并发限制时不会自动重试，以避免远端已接受请求时产生重复任务；结果下载失败会自动重试 3 次。不要对仍在运行的任务使用全量 `video --force`，否则会重新提交并产生新的远端任务。
 

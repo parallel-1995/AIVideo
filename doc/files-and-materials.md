@@ -92,7 +92,7 @@ python -m utils --root ./cs-engineer video --submit-only
 python -m utils --root ./cs-engineer video
 ```
 
-这里的“同步”是本地 CLI 的串行等待，不是把即梦远端接口变成同步接口。即梦任务仍然以 `video/001.task` 等文件保存远端任务 ID。任务阻塞时不要使用 `video --force`，应运行 `video-status --watch --download`；只有删除或强制覆盖 `.task` 时才会失去本地去重依据。
+这里的“同步”是本地 CLI 的串行等待，不是把 provider 远端接口变成同步接口。任务仍然以 `video/001.task` 等文件保存远端任务 ID。任务阻塞时不要使用 `video --force`，应运行 `video-status --watch --download`；只有删除或强制覆盖 `.task` 时才会失去本地去重依据。
 
 ### 文件名和读取顺序
 
@@ -213,8 +213,8 @@ python -m utils --dry-run
 1. 读取 `shot.characters`，把其中的所有人物名写入视频提示词；
 2. 读取 `shot.environment`，把环境名写入视频提示词；
 3. 如果 `video.use_reference_image = true`，按 `shot.characters` 的顺序寻找人物底图；
-4. 找到人物底图时，将第一个可用的人物底图作为即梦视频的首帧；如果人物底图都不存在，则尝试使用 `shot.environment` 对应的环境底图；
-5. 只有一个首帧会发送给即梦，因为当前图生视频接口只发送一张 `binary_data_base64` 首帧图。
+4. 找到人物底图时，将第一个可用的人物底图作为视频首帧；如果人物底图都不存在，则尝试使用 `shot.environment` 对应的环境底图；
+5. Kling Flash 只发送一张 `first_frame.url` 首帧图。Kling 图片阶段生成的底图会旁存 `base.url` 并优先复用，手工底图则需要配置公开 URL 或上传模板。旧即梦适配仍发送 `binary_data_base64`。
 
 例如：
 
@@ -262,7 +262,7 @@ input/02/角色/小舟.png
 }
 ```
 
-图片阶段会把该图片作为即梦图片 4.0 的 `image_urls` 参考图。由于即梦需要远程可访问 URL，还要在配置中设置 `reference_url_template`，或配置上传模板后让程序先上传本地图片。详细配置见 [配置参数说明](config.md) 的“本地参考图”章节。
+图片阶段会把该图片作为 Kling 的 `refer_image.url` 参考图，旧即梦适配则使用 `image_urls`。由于远端模型需要可访问 URL，还要在配置中设置 `reference_url_template`，或配置上传模板后让程序先上传本地图片。详细配置见 [配置参数说明](config.md) 的“本地参考图”章节。
 
 镜头的 `audio` 也是相对 `input/` 的路径，例如 `02/音频/开场.wav`。它只决定该镜头使用的现成音源，不决定人物或环境。
 

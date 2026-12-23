@@ -45,12 +45,16 @@ class Text(Endpoint):
 
 
 class Image(Endpoint):
-    """即梦图片生成 4.0 的异步接口配置。"""
+    """图片生成异步接口配置。
+
+    ``resolution`` keeps the historical Jimeng values and also accepts Kling's
+    lower-case values. Kling Image 4.0 itself only accepts 2k, 4k and 8k.
+    """
 
     provider: str = "jimeng"
     poll_seconds: int = Field(default=5, gt=0)
     timeout_seconds: int = Field(default=900, gt=0)
-    resolution: Literal["1K", "2K", "4K"] = "2K"
+    resolution: Literal["720p", "1K", "2K", "4K", "2k", "4k", "8k"] = "2K"
     aspect_ratio: str = "16:9"
     scale: float = Field(default=0.5, ge=0, le=1)
     force_single: bool = True
@@ -68,8 +72,7 @@ class Video(Endpoint):
     generate_audio: bool
     poll_seconds: int = Field(gt=0)
     timeout_seconds: int = Field(gt=0)
-    # 3.0 Pro 不提供独立的 resolution 入参；留空时使用官方默认值。
-    # 其他模型若在官方文档中支持该字段，可在配置中填写并透传。
+    # 3.0 Pro 不提供独立的 resolution 入参；Kling 4.0 Flash 固定使用 720p。
     resolution: str = ""
     frames: int = Field(default=0, ge=0)
     aspect_ratio: str = "16:9"

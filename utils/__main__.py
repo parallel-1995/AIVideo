@@ -3,6 +3,7 @@ import logging
 import subprocess
 from datetime import datetime
 from pathlib import Path
+from typing import List, Optional, Set, Tuple
 
 import httpx
 from pydantic import ValidationError
@@ -34,11 +35,44 @@ def _resolve_skills_dir(root: Path, skills_dir: Path = None):
     return skills_dir if skills_dir.is_absolute() else root / skills_dir
 
 
+def _select_image_assets(board: Storyboard, character_names: Optional[List[str]],
+                         environment_names: Optional[List[str]]) -> Optional[Set[Tuple[str, str]]]:
+    """Resolve CLI asset names to storyboard asset keys."""
+
+    character_names = character_names or []
+    environment_names = environment_names or []
+    if not character_names and not environment_names:
+        return None
+    selected = set()
+    indexes = {
+        "character": {asset.name.casefold(): asset.name for asset in board.characters},
+        "environment": {asset.name.casefold(): asset.name for asset in board.environments},
+    }
+    unknown = []
+    for kind, names in (("character", character_names), ("environment", environment_names)):
+        for name in names:
+            key = name.strip().casefold()
+            resolved = indexes[kind].get(key)
+            if not resolved:
+                unknown.append(f"{kind}={name}")
+                continue
+            selected.add((f"{kind}s", resolved))
+    if unknown:
+        available = ", ".join(
+            [f"人物={asset.name}" for asset in board.characters]
+            + [f"场景={asset.name}" for asset in board.environments]
+        )
+        raise ValueError(f"找不到指定的底图：{', '.join(unknown)}。可用名称：{available}")
+    return selected
+
+
 def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
         submit_only: bool = False, watch: bool = False, download: bool = False,
         shot: int = None, task_id: str = None, cancel_all: bool = False,
         reference_path: Path = None, reference_name: str = None,
-        skill_ids=None, skills_dir: Path = None):
+        skill_ids=None, skills_dir: Path = None,
+        character_names: Optional[List[str]] = None,
+        environment_names: Optional[List[str]] = None):
     if stage == "reference-upload":
         if dry_run:
             logging.info("仅检查，不上传参考图")
@@ -102,12 +136,18 @@ def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
         board.check(inputs)
     logging.info("分镜：%d 个角色，%d 个场景，%d 个镜头，预计 %d 秒", len(board.characters),
                  len(board.environments), len(board.shots), sum(shot.duration for shot in board.shots))
+    selected_assets = _select_image_assets(board, character_names, environment_names)
+    if selected_assets is not None:
+        logging.info("只重新生成指定底图：%s", ", ".join(
+            f"{group}/{name}" for group, name in sorted(selected_assets)
+        ))
     if dry_run:
         return
     if stage in ("run", "image"):
-        images(root, board, inputs, config.image, force)
+        images(root, board, inputs, config.image, force, selected_assets)
     if stage == "video" or (stage == "run" and config.video.model):
-        videos(root, board, config.video, force, wait=not submit_only)
+        videos(root, board, config.video, force, wait=not submit_only,
+               image_endpoint=config.image)
     elif stage == "run":
         logging.warning("未配置视频模型，跳过视频生成")
     if stage in ("run", "audio"):
@@ -139,11 +179,17 @@ def main():
     parser.add_argument("--skills", help="分镜 skill ID，逗号分隔；支持 all 或 none，默认使用配置")
     parser.add_argument("--skills-dir", type=Path, help="自定义分镜 skill 目录，文件名即 skill ID")
     parser.add_argument("--list-skills", action="store_true", help="列出内置和自定义分镜 skill")
+    parser.add_argument("--character", action="append", default=[], metavar="NAME",
+                        help="image 阶段只重新生成人物底图，可重复指定")
+    parser.add_argument("--environment", action="append", default=[], metavar="NAME",
+                        help="image 阶段只重新生成场景底图，可重复指定")
     args = parser.parse_args()
     if args.submit_only and args.stage != "video":
         parser.error("--submit-only 只能用于 video 阶段")
     if args.stage == "reference-upload" and not args.path:
         parser.error("reference-upload 必须使用 --path 指定本地图片")
+    if (args.character or args.environment) and args.stage != "image":
+        parser.error("--character/--environment 只用于 image 阶段，避免 run 阶段使用未重生成的底图")
     root = args.root.resolve()
     log_dir = root / "log"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -165,7 +211,8 @@ def main():
         run(root, config, args.stage, args.force, args.dry_run, args.submit_only,
             args.watch, args.download, args.shot, args.task_id, args.cancel_all,
             args.path, args.name, skill_ids=_parse_skills(args.skills),
-            skills_dir=args.skills_dir)
+            skills_dir=args.skills_dir, character_names=args.character,
+            environment_names=args.environment)
         return 0
     except ValidationError as error:
         for detail in error.errors(include_input=False):

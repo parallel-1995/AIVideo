@@ -1,11 +1,14 @@
 import logging
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Set, Tuple
+
+import httpx
 
 from infra.config import Image, Video
 from infra.media import (ConcurrentLimitError, download_image, download_video, image_format,
-                         query_video, submit_image, submit_video)
+                         image_result_url, query_video, resolve_reference_url, submit_image,
+                         submit_video)
 
 from .files import save, writing
 from .storyboard import Inputs, Shot, Storyboard
@@ -16,14 +19,19 @@ def base_image(folder: Path) -> Optional[Path]:
                  if (folder / name).is_file()), None)
 
 
-def images(root: Path, board: Storyboard, inputs: Inputs, endpoint: Image, force: bool) -> None:
+def images(root: Path, board: Storyboard, inputs: Inputs, endpoint: Image, force: bool,
+           selected_assets: Optional[Set[Tuple[str, str]]] = None) -> None:
     for group, asset in board.assets():
+        asset_key = (group, asset.name)
+        if selected_assets is not None and asset_key not in selected_assets:
+            continue
         folder = root / "image" / group / asset.name
         previous = base_image(folder)
         task = folder / "base.task"
-        if force:
+        regenerate = force if selected_assets is None else True
+        if regenerate:
             task.unlink(missing_ok=True)
-        if previous and not force:
+        if previous and not regenerate:
             logging.info("复用底图：%s", previous.relative_to(root))
             continue
         composition = ("单人全身角色定妆照，正面自然站姿，素色背景，清晰展示面貌与服装。"
@@ -41,6 +49,16 @@ def images(root: Path, board: Storyboard, inputs: Inputs, endpoint: Image, force
         data = download_image(endpoint, task_id)
         target = folder / f"base.{image_format(data)}"
         save(target, data)
+        try:
+            result_url = image_result_url(endpoint, task_id)
+        except (httpx.HTTPError, RuntimeError) as error:
+            logging.warning("图片任务 %s 已下载，但未能保存远端结果 URL：%s", task_id, error)
+            result_url = ""
+        url_sidecar = folder / "base.url"
+        if result_url:
+            save(url_sidecar, result_url.encode())
+        else:
+            url_sidecar.unlink(missing_ok=True)
         task.unlink(missing_ok=True)
         if previous and previous != target:
             previous.unlink()
@@ -63,7 +81,8 @@ def _prompt(board: Storyboard, shot: Shot, reference: Optional[Path]) -> str:
             f"环境音提示：{shot.sound}。对白或旁白内容：{shot.narration or '无'}。")
 
 
-def videos(root: Path, board: Storyboard, endpoint: Video, force: bool, wait: bool = True) -> None:
+def videos(root: Path, board: Storyboard, endpoint: Video, force: bool, wait: bool = True,
+           image_endpoint: Optional[Image] = None) -> None:
     for number, shot in enumerate(board.shots, 1):
         target = root / "video" / f"{number:03}.mp4"
         task = target.with_suffix(".task")
@@ -90,11 +109,25 @@ def videos(root: Path, board: Storyboard, endpoint: Video, force: bool, wait: bo
             logging.info("复用视频：%s", target.name)
             continue
         else:
+            reference_url = None
             if reference:
-                logging.info("使用即梦首帧：%s", reference.relative_to(root))
+                logging.info("使用首帧：%s", reference.relative_to(root))
+                if endpoint.provider == "kling":
+                    sidecar = reference.with_suffix(".url")
+                    if sidecar.is_file():
+                        reference_url = sidecar.read_text(encoding="utf-8").strip()
+                    else:
+                        if image_endpoint is None:
+                            raise ValueError("Kling 视频需要图片 endpoint 配置来解析首帧 URL")
+                        reference_url = resolve_reference_url(
+                            image_endpoint, reference, reference.relative_to(root).as_posix()
+                        )
             prompt = _prompt(board, shot, reference)
             try:
-                task_id = submit_video(endpoint, prompt, [reference] if reference else [], shot.duration)
+                task_id = submit_video(
+                    endpoint, prompt, [reference] if reference else [], shot.duration,
+                    reference_url=reference_url,
+                )
             except ConcurrentLimitError as error:
                 logging.warning(
                     "%s 已停止继续提交。已保存的 .task 不会重复提交；当前请求没有本地 task_id，"
@@ -165,4 +198,4 @@ def cancel_video(root: Path, shot: Optional[int] = None, task_id: Optional[str] 
     for task, current_id in selected:
         marker = task.with_suffix(".cancelled")
         save(marker, current_id.encode())
-        logging.warning("已本地取消查询：%s (%s)；即梦远端任务不会因此撤回", task.name, current_id)
+        logging.warning("已本地取消查询：%s (%s)；远端任务不会因此撤回", task.name, current_id)
