@@ -7,8 +7,8 @@ import httpx
 
 from infra.config import Image, Video
 from infra.media import (ConcurrentLimitError, download_image, download_video, image_format,
-                         image_result_url, query_video, resolve_reference_url, submit_image,
-                         submit_video)
+                         image_result_url, query_video_with_retry, resolve_reference_url,
+                         submit_image, submit_video)
 
 from .files import save, writing
 from .storyboard import Inputs, Shot, Storyboard
@@ -164,7 +164,11 @@ def video_status(root: Path, endpoint: Video, watch: bool = False, download: boo
             if cancelled.is_file():
                 logging.info("%s: local-cancelled (%s)", target.name, task_id)
                 continue
-            result = query_video(endpoint, task_id)
+            try:
+                result = query_video_with_retry(endpoint, task_id)
+            except (httpx.HTTPError, OSError, RuntimeError) as error:
+                logging.error("%s 查询失败，已保留 .task，可稍后重试：%s", target.name, error)
+                continue
             logging.info("%s: %s (%s)", target.name, result["status"], task_id)
             if result["status"] == "succeeded" and download:
                 try:
@@ -182,6 +186,49 @@ def video_status(root: Path, endpoint: Video, watch: bool = False, download: boo
         if not watch or not pending:
             return
         time.sleep(interval)
+
+
+def download_video_task(root: Path, endpoint: Video, task_id: str,
+                        shot: Optional[int] = None) -> None:
+    """Download an existing remote task without creating a new task.
+
+    When the task ID is present in ``video/*.task``, the matching shot number
+    is used automatically. If the sidecar was removed, ``--shot`` supplies the
+    local output name explicitly.
+    """
+    task_id = task_id.strip()
+    if not task_id:
+        raise ValueError("video-download 必须提供非空 --task-id")
+    task_files = sorted((root / "video").glob("*.task"))
+    matches = [task for task in task_files
+               if task.read_text(encoding="utf-8").strip() == task_id]
+    if len(matches) > 1:
+        raise ValueError(f"task_id {task_id} 对应多个本地 .task，无法安全选择输出文件")
+    if matches:
+        task = matches[0]
+        if shot is not None and task.stem != f"{shot:03}":
+            raise ValueError(
+                f"task_id {task_id} 对应镜头 {task.stem}，与 --shot {shot} 不一致"
+            )
+        target = task.with_suffix(".mp4")
+    elif shot is not None:
+        task = root / "video" / f"{shot:03}.task"
+        if task.is_file() and task.read_text(encoding="utf-8").strip() != task_id:
+            raise ValueError(f"{task} 已属于另一个 task_id，拒绝覆盖")
+        target = root / "video" / f"{shot:03}.mp4"
+    else:
+        raise ValueError(
+            f"本地 video/*.task 中找不到 task_id {task_id}；若已删除 .task，请同时提供 --shot"
+        )
+
+    logging.info("只下载已有视频任务：%s -> %s（不会重新提交）", task_id, target.name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with writing(target) as temporary:
+        download_video(endpoint, task_id, temporary)
+    if task.is_file() and task.read_text(encoding="utf-8").strip() == task_id:
+        task.unlink(missing_ok=True)
+    target.with_suffix(".cancelled").unlink(missing_ok=True)
+    logging.info("已重新下载视频：%s", target)
 
 
 def cancel_video(root: Path, shot: Optional[int] = None, task_id: Optional[str] = None,

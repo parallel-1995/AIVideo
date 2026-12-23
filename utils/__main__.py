@@ -15,7 +15,7 @@ from .audio import audio
 from .files import save
 from .storyboard import Inputs, Storyboard, storyboard
 from .skills import describe_skills, select_skills
-from .visuals import cancel_video, images, video_status, videos
+from .visuals import cancel_video, download_video_task, images, video_status, videos
 
 
 def _parse_skills(value):
@@ -101,6 +101,12 @@ def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
             return
         video_status(root, config.video, watch=watch, download=download)
         return
+    if stage == "video-download":
+        if dry_run:
+            logging.info("仅检查，不下载远端视频任务")
+            return
+        download_video_task(root, config.video, task_id, shot=shot)
+        return
     if stage == "video-cancel":
         if dry_run:
             logging.info("仅检查，不写入本地取消标记")
@@ -162,7 +168,7 @@ def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
 def main():
     parser = argparse.ArgumentParser(prog="python -m utils", description="从故事文本生成分镜、底图、分镜视频和音频")
     parser.add_argument("stage", choices=("run", "storyboard", "image", "video", "video-status",
-                                           "video-cancel", "reference-upload", "audio"),
+                                           "video-download", "video-cancel", "reference-upload", "audio"),
                         nargs="?", default="run", help="默认顺序执行全部已配置阶段")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="含 input/ 的项目目录，默认当前目录")
     parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[1] / "infra/config.toml")
@@ -171,8 +177,8 @@ def main():
     parser.add_argument("--submit-only", action="store_true", help="视频阶段只提交异步任务，不等待下载")
     parser.add_argument("--watch", action="store_true", help="video-status 持续查询直到任务结束，可用 Ctrl-C 取消查询")
     parser.add_argument("--download", action="store_true", help="video-status 查询完成后下载 MP4")
-    parser.add_argument("--shot", type=int, help="video-cancel 取消指定编号，例如 3")
-    parser.add_argument("--task-id", help="video-cancel 按即梦 task_id 取消本地查询")
+    parser.add_argument("--shot", type=int, help="video-cancel 取消或 video-download 指定镜头编号，例如 3")
+    parser.add_argument("--task-id", help="video-cancel 使用，或 video-download 指定已有远端 task_id")
     parser.add_argument("--all", dest="cancel_all", action="store_true", help="video-cancel 取消所有本地任务查询")
     parser.add_argument("--path", type=Path, help="reference-upload 要上传的本地参考图")
     parser.add_argument("--name", help="参考图在 URL 模板中的相对名称，默认使用 --path 相对 --root 的路径")
@@ -186,6 +192,8 @@ def main():
     args = parser.parse_args()
     if args.submit_only and args.stage != "video":
         parser.error("--submit-only 只能用于 video 阶段")
+    if args.stage == "video-download" and not args.task_id:
+        parser.error("video-download 必须使用 --task-id 指定已有任务")
     if args.stage == "reference-upload" and not args.path:
         parser.error("reference-upload 必须使用 --path 指定本地图片")
     if (args.character or args.environment) and args.stage != "image":

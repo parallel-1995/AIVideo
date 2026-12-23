@@ -20,6 +20,8 @@ IMAGE_QUERY_RETRIES = 3
 IMAGE_QUERY_RETRY_SECONDS = 3
 VIDEO_DOWNLOAD_RETRIES = 3
 VIDEO_DOWNLOAD_RETRY_SECONDS = 5
+VIDEO_QUERY_RETRIES = 3
+VIDEO_QUERY_RETRY_SECONDS = 3
 
 
 def image_format(data: bytes) -> str:
@@ -237,6 +239,32 @@ def query_video(endpoint: Video, task_id: str) -> Dict[str, str]:
     return get_provider(endpoint.provider).query_video(endpoint, task_id)
 
 
+def query_video_with_retry(endpoint: Video, task_id: str) -> Dict[str, str]:
+    """Retry transient transport failures while querying an existing task.
+
+    Querying is idempotent, so a TLS EOF or connection reset can safely be
+    retried. A failed create request is deliberately handled elsewhere and is
+    never resubmitted here.
+    """
+    last_error: Optional[Exception] = None
+    for attempt in range(VIDEO_QUERY_RETRIES + 1):
+        try:
+            return query_video(endpoint, task_id)
+        except httpx.HTTPError as error:
+            last_error = error
+            if attempt < VIDEO_QUERY_RETRIES:
+                retry_number = attempt + 1
+                logging.warning(
+                    "视频任务 %s 查询网络失败，第 %d/%d 次重试：%s",
+                    task_id, retry_number, VIDEO_QUERY_RETRIES, error,
+                )
+                time.sleep(VIDEO_QUERY_RETRY_SECONDS)
+    raise RuntimeError(
+        f"视频任务 {task_id} 查询失败（已重试 {VIDEO_QUERY_RETRIES} 次，共尝试 "
+        f"{VIDEO_QUERY_RETRIES + 1} 次）：{last_error}"
+    ) from last_error
+
+
 def _download(url: str, target: Path):
     with httpx.stream("GET", url, timeout=300, follow_redirects=True) as response:
         response.raise_for_status()
@@ -270,7 +298,7 @@ def _download_with_retry(url: str, task_id: str, target: Path):
 def download_video(endpoint: Video, task_id: str, target: Path):
     deadline = time.monotonic() + endpoint.timeout_seconds
     while time.monotonic() < deadline:
-        result = query_video(endpoint, task_id)
+        result = query_video_with_retry(endpoint, task_id)
         if result["status"] == "succeeded":
             if not result.get("video_url"):
                 raise RuntimeError(f"视频任务 {task_id} 已完成，但没有可用视频 URL")

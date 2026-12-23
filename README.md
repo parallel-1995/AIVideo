@@ -22,6 +22,8 @@ python -m utils storyboard
 python -m utils image
 python -m utils video --submit-only
 python -m utils video-status --watch --download
+# 已有 task_id 只重新下载，不重新生成
+python -m utils video-download --task-id <task_id>
 ```
 
 只重生成指定底图时，使用 `image` 阶段的筛选参数。筛选参数会自动强制重生成选中的底图，其他人物和场景继续复用：

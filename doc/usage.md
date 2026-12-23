@@ -125,6 +125,9 @@ python -m utils --root ./cs-engineer video --submit-only
 # 6. 查询并下载已完成的视频
 python -m utils --root ./cs-engineer video-status --watch --download
 
+# 只根据已有 task_id 下载，不重新提交生成任务
+python -m utils --root ./cs-engineer video-download --task-id 964629640550031649
+
 # 7. 可选：生成音频或合成音轨
 python -m utils --root ./cs-engineer audio
 ```
@@ -155,7 +158,7 @@ python -m utils reference-upload --path input/角色/阿澈.png
 配置了上传地址后，`image` 阶段遇到分镜中的 `reference` 会自动上传本地图片，并将生成的公开 URL 作为 Kling 的 `refer_image.url`。视频阶段会用相同配置把本地底图转换成 Kling 所需的 `first_frame.url`。
 若 `reference_url_template` 本身可写，可省略 `reference_upload_url_template`；若它只是 CDN 公开地址，则必须分别配置上传地址和公开地址。
 
-视频按 provider 的异步提交协议工作：提交成功后立即保存 `video/001.task`，任务完成后再查询并下载 MP4。`video` 默认会提交并等待完成；使用 `--submit-only` 只提交任务，之后用 `video-status` 查询。视频提交不会自动重试非幂等创建请求，避免远端已接受请求时产生重复任务；已经取得 `task_id` 的任务会保存在 `.task` 中。`video-status` 默认查询一次，`--watch` 持续轮询，按 `Ctrl-C` 可取消本地查询且保留 `.task` 文件；加 `--download` 会在查询到完成时下载视频，下载网络错误或无效 MP4 会自动重试 3 次，最终失败仍保留 `.task`。本项目不发送远端撤回请求；`video-cancel --shot 1` 或 `video-cancel --task-id <task_id>` 只取消本地后续查询/下载，远端任务仍可能继续运行。用 `video-cancel --all` 可标记全部未完成任务。
+视频按 provider 的异步提交协议工作：提交成功后立即保存 `video/001.task`，任务完成后再查询并下载 MP4。`video` 默认会提交并等待完成；使用 `--submit-only` 只提交任务，之后用 `video-status` 查询。视频提交不会自动重试非幂等创建请求，避免远端已接受请求时产生重复任务；已经取得 `task_id` 的任务会保存在 `.task` 中。`video-status` 默认查询一次，`--watch` 持续轮询，按 `Ctrl-C` 可取消本地查询且保留 `.task` 文件；任务查询遇到 TLS EOF 或连接重置时自动重试 3 次，加 `--download` 后结果下载失败也会自动重试 4 次。最终失败仍保留 `.task`。本项目不发送远端撤回请求；`video-cancel --shot 1` 或 `video-cancel --task-id <task_id>` 只取消本地后续查询/下载，远端任务仍可能继续运行。用 `video-cancel --all` 可标记全部未完成任务。
 
 ### 视频任务的重复提交与同步模式
 
@@ -181,6 +184,15 @@ python -m utils reference-upload --path input/角色/阿澈.png
 python -m utils --root ./cs-engineer video-status
 python -m utils --root ./cs-engineer video-status --watch --download
 ```
+
+如果视频生成任务已经成功，但本地下载因网络中断失败，可以使用 `video-download` 单独重试下载。程序会优先从 `video/*.task` 找到对应镜头，成功后删除该 `.task`。这个阶段只查询和下载已有任务，不会调用视频创建接口。如果 `.task` 已被删除，需要额外提供镜头编号来确定输出文件：
+
+```sh
+python -m utils --root ./cs-engineer video-download \
+  --task-id 964629640550031649 --shot 3
+```
+
+如果远端任务本身状态是 `failed`，服务端不会提供可下载的视频，重新下载无法恢复该任务。此时才需要重新生成，并且应明确使用 `video --force`。
 
 当前没有单独的同步 API；Kling 和即梦接口都以异步任务工作。所谓“同步提交”由 CLI 的等待方式实现：不加 `--submit-only` 即可逐镜头提交并等待下载完成，前一个镜头完成后才处理下一个镜头。下载失败会自动重试，重试耗尽时 `.task` 会保留，重新运行普通 `video` 可继续下载，不会重新提交：
 
