@@ -23,10 +23,13 @@ image/environments/02/
     {"name": "塔顶", "prompt": "白塔顶层的弧形玻璃窗", "reference": ""},
     {"name": "旧码头", "prompt": "雾中的木质旧码头，系泊小船", "reference": ""}
   ],
+  "cover": {
+    "description": "雾海中的旧码头与举灯的小舟，暖色灯光位于画面右侧，左侧留出干净海雾空间"
+  },
   "skills": ["narrative-structure", "cinematic-language", "continuity"],
   "shots": [
     {
-      "duration": 6,
+      "duration": 10,
       "characters": ["小舟"],
       "environment": "旧码头",
       "visual": "小舟在码头边举起油灯。",
@@ -76,6 +79,7 @@ cs-engineer/
 ├── content/storyboard.json
 ├── image/characters/
 ├── image/environments/
+├── image/cover/
 ├── video/
 └── log/
 ```
@@ -178,6 +182,19 @@ image/
 
 已经存在的 `base.png`、`base.jpg`、`base.jpeg` 或 `base.webp` 会被复用；新增人物或环境没有旧底图时才会提交新的图片任务。
 
+### 封面
+
+`content/storyboard.json` 的 `cover.description` 保存封面约束和主视觉描述。它由文本模型结合输入内容、统一画风和启用的 skills 创作，也可以人工修改。描述应保持一个明确视觉焦点，适合 16:9 横版，并避免标题、字幕、logo、水印和图片文字。
+
+执行普通 `image` 阶段时，程序会自动生成或复用：
+
+```text
+image/cover/base.png
+image/cover/base.url
+```
+
+只重做封面时使用 `python -m utils image --cover`。这个筛选参数会强制重新提交封面任务，人物和环境底图继续复用。旧版 storyboard 没有 `cover` 时会跳过封面，补上 `cover.description` 后即可运行该命令。
+
 ### 方式二：手工配置，最适合需要精确映射的情况
 
 如果不能接受模型改名或误配，直接编辑 `content/storyboard.json`。至少需要同时修改三个位置：
@@ -204,7 +221,7 @@ image/
 python -m utils --dry-run
 ```
 
-校验会检查同类人物/环境是否重名、镜头是否引用了未定义的名称、参考图和音频是否存在、镜头时长是否在 4–15 秒范围内。
+校验会检查同类人物/环境是否重名、镜头是否引用了未定义的名称、参考图和音频是否存在、镜头时长是否在 4–15 秒范围内。生成分镜时还会按配置中的目标时长和容差将结果收敛到默认的 8–12 秒范围。
 
 ## 视频如何找到对应的人物和环境
 
@@ -212,9 +229,9 @@ python -m utils --dry-run
 
 1. 读取 `shot.characters`，把其中的所有人物名写入视频提示词；
 2. 读取 `shot.environment`，把环境名写入视频提示词；
-3. 如果 `video.use_reference_image = true`，按 `shot.characters` 的顺序寻找人物底图；
-4. 找到人物底图时，将第一个可用的人物底图作为视频首帧；如果人物底图都不存在，则尝试使用 `shot.environment` 对应的环境底图；
-5. Kling Flash 只发送一张 `first_frame.url` 首帧图。Kling 图片阶段生成的底图会旁存 `base.url` 并优先复用，手工底图则需要配置公开 URL 或上传模板。旧即梦适配仍发送 `binary_data_base64`。
+3. 如果 `video.use_reference_image = true`，按照 `video.reference_strategy` 选择首帧；默认 `environment` 使用 `shot.environment` 对应的场景底图；
+4. Kling Omni 模式会继续按 `shot.characters` 顺序寻找人物底图，并把它们作为 `refer_image` 一起发送。`character` 会把第一个可用人物底图放在首帧位置，`shot` 会优先寻找 `image/shots/001/base.*` 等镜头专属首帧；
+5. Kling Flash Omni 发送一张 `first_frame.url` 和最多 9 张 `refer_image`。提示词会用图片 ID 区分人物和环境。`mode = "image-to-video"` 才只发送一张首帧。Kling 图片阶段生成的底图会旁存 `base.url` 并优先复用，手工底图需要配置公开 URL 或上传模板。
 
 例如：
 
@@ -225,15 +242,15 @@ python -m utils --dry-run
 }
 ```
 
-程序会把 `阿澈、小舟` 都写进提示词，但首帧只选择 `image/characters/阿澈/base.*`（如果该文件不存在，则继续尝试 `小舟`，最后才尝试 `image/environments/旧码头/base.*`）。因此，多人物镜头要特别确认 `shot.characters` 的顺序和人物底图是否存在。
+程序会把 `阿澈、小舟` 都写进提示词。默认 Omni 环境策略把 `image/environments/旧码头/base.*` 作为首帧，并把 `image/characters/阿澈/base.*` 和 `image/characters/小舟/base.*` 作为参考图。使用 `character` 策略时人物底图位于首帧位置，使用 `shot` 策略时先查找 `image/shots/001/base.*` 等镜头专属底图，再加入场景和人物参考图。
 
 提交视频时，日志会输出类似信息：
 
 ```text
-镜头 006 映射：人物=小舟，环境=旧码头，首帧=image/characters/小舟/base.png
+镜头 006 映射：人物=小舟，环境=旧码头，参考图=environment_1=image/environments/旧码头/base.png, character_1=image/characters/小舟/base.png
 ```
 
-看到这行日志即可确认视频阶段实际解析到的名称和首帧。若配置 `use_reference_image = false`，日志会显示 `首帧=未启用`，此时仅使用文字提示词。
+看到这行日志即可确认视频阶段实际解析到的名称和参考图。若配置 `use_reference_image = false`，日志会显示 `参考图=未启用`，此时仅使用文字提示词。
 
 ## 名称和目录规则
 
@@ -262,7 +279,7 @@ input/02/角色/小舟.png
 }
 ```
 
-图片阶段会把该图片作为 Kling 的 `refer_image.url` 参考图，旧即梦适配则使用 `image_urls`。由于远端模型需要可访问 URL，还要在配置中设置 `reference_url_template`，或配置上传模板后让程序先上传本地图片。详细配置见 [配置参数说明](config.md) 的“本地参考图”章节。
+图片阶段会把该图片作为 Kling 的 `refer_image.url` 参考图，视频阶段使用 Kling 的 `first_frame.url`。需要公开 URL 的场景在配置中设置 `reference_url_template`，或配置上传模板后让程序先上传本地图片。详细配置见 [配置参数说明](config.md) 的“本地参考图”章节。
 
 镜头的 `audio` 也是相对 `input/` 的路径，例如 `02/音频/开场.wav`。它只决定该镜头使用的现成音源，不决定人物或环境。
 

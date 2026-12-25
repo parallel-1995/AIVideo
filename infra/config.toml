@@ -3,6 +3,10 @@ model = "gpt-6.3-astra"
 base_url = ""
 env_key = "OPENAI_API_KEY"
 chunk_chars = 12000
+# 分镜每镜目标约 10 秒，默认允许在 8 到 12 秒之间浮动。
+# 需要其他节奏时可调整这两个值，或手工编辑 content/storyboard.json 的 duration。
+shot_duration_target = 10
+shot_duration_tolerance = 2
 # content 分镜生成默认启用的制作 skill。可删减，也可使用 --skills 临时覆盖。
 skills = ["narrative-structure", "cinematic-language", "continuity", "visual-prompt", "sound-design", "quality-gate"]
 # 作品目录下的同名 Markdown 文件会覆盖内置版本，留空则只使用内置 skill。
@@ -36,7 +40,7 @@ reference_upload_field = "file"
 [video]
 provider = "kling"
 model = "kling-4.0-flash"
-# 对比 Kling 4.0 全能视频时可将上面的 model 替换为下一行；当前适配器仅实现 Flash 首帧图生视频：
+# 对比 Kling 4.0 全能视频时可将 model 替换为下一行；该模型仍需要单独适配：
 # model = "kling-4.0"
 base_url = "https://api-beijing.klingai.com"
 env_key = "KLING_KEY"
@@ -44,6 +48,9 @@ auth_scheme = "Bearer"
 generate_audio = false
 poll_seconds = 5
 timeout_seconds = 1800
+# omni 使用 /omni-video/kling-4.0-flash，可同时发送场景首帧和人物参考图。
+# image-to-video 保留旧的单首帧接口。
+mode = "omni"
 # Kling 4.0 Flash 图生视频官方只支持 720p。
 resolution = "720p"
 # Kling 使用秒数，镜头时长会直接映射到 4-15 秒。
@@ -51,6 +58,10 @@ frames = 0
 aspect_ratio = "16:9"
 seed = -1
 use_reference_image = true
+# environment 优先使用场景底图，避免所有镜头复用第一个人物底图。
+# 如果更看重人物外表一致性，可改为 character，让镜头优先使用人物底图；场景仍通过文字设定传入。
+# shot 会优先查找 image/shots/001/base.* 等镜头专属首帧，找不到时回退到 environment。
+reference_strategy = "environment"
 
 [audio]
 model = ""

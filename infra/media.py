@@ -228,10 +228,13 @@ def generate_image(endpoint: Image, prompt: str, reference: Optional[Path] = Non
 
 
 def submit_video(endpoint: Video, prompt: str, references: List[Path], duration: int,
-                 reference_url: Optional[str] = None) -> str:
+                 reference_url: Optional[str] = None,
+                 reference_urls: Optional[List[str]] = None,
+                 reference_ids: Optional[List[str]] = None) -> str:
     """Submit a video task through the endpoint's registered provider."""
     return get_provider(endpoint.provider).submit_video(
         endpoint, prompt, references, duration, reference_url=reference_url,
+        reference_urls=reference_urls, reference_ids=reference_ids,
     )
 
 

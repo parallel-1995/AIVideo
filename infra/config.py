@@ -32,6 +32,9 @@ class Endpoint(BaseModel):
 
 class Text(Endpoint):
     chunk_chars: int = Field(gt=0)
+    # 分镜每镜的目标时长。生成提示词和结果规范化都会使用这两个值。
+    shot_duration_target: int = Field(default=10, ge=4, le=15)
+    shot_duration_tolerance: int = Field(default=2, ge=0, le=5)
     # 分镜生成的提示技能。配置中可按需删减或增加作品目录中的自定义 skill。
     skills: List[str] = Field(default_factory=lambda: [
         "narrative-structure",
@@ -47,11 +50,11 @@ class Text(Endpoint):
 class Image(Endpoint):
     """图片生成异步接口配置。
 
-    ``resolution`` keeps the historical Jimeng values and also accepts Kling's
-    lower-case values. Kling Image 4.0 itself only accepts 2k, 4k and 8k.
+    ``resolution`` accepts the values used by the configured image provider.
+    Kling Image 4.0 itself only accepts 2k, 4k and 8k.
     """
 
-    provider: str = "jimeng"
+    provider: str = "kling"
     poll_seconds: int = Field(default=5, gt=0)
     timeout_seconds: int = Field(default=900, gt=0)
     resolution: Literal["720p", "1K", "2K", "4K", "2k", "4k", "8k"] = "2K"
@@ -68,16 +71,22 @@ class Image(Endpoint):
 
 
 class Video(Endpoint):
-    provider: str = "jimeng"
+    provider: str = "kling"
     generate_audio: bool
     poll_seconds: int = Field(gt=0)
     timeout_seconds: int = Field(gt=0)
-    # 3.0 Pro 不提供独立的 resolution 入参；Kling 4.0 Flash 固定使用 720p。
+    # Kling 4.0 Flash 的 omni-video 接口支持首帧加多张参考图。
+    # image-to-video 保留旧的单首帧协议，便于兼容已有配置或任务。
+    mode: Literal["omni", "image-to-video"] = "omni"
+    # Kling 适配器会按其协议校验分辨率。
     resolution: str = ""
     frames: int = Field(default=0, ge=0)
     aspect_ratio: str = "16:9"
     seed: int = -1
     use_reference_image: bool = True
+    # 首帧选择策略。environment 避免所有镜头被第一个主角底图锁定，
+    # shot 可优先使用 image/shots/001/base.* 等镜头专属首帧。
+    reference_strategy: Literal["environment", "character", "shot"] = "environment"
 
 
 class Audio(Endpoint):

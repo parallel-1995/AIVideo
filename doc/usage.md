@@ -11,15 +11,18 @@ export KLING_KEY='your-kling-api-key'
 python -m utils --dry-run
 ```
 
-`--dry-run` 只扫描输入、估算文本分段数或校验现有分镜，写入 `log/`，不请求模型、不验证远程权限。实际生成可能产生费用。建议先只生成分镜，核对镜头数、造型和素材引用，再决定是否批量生成：
+`--dry-run` 只扫描输入、估算文本分段数或校验现有分镜，写入 `log/`，不请求模型、不验证远程权限。实际生成可能产生费用。使用官方登录的本机 Codex CLI 时可先运行 `codex login status`，再只生成分镜，核对镜头数、造型和素材引用，之后决定是否批量生成。配置了 API-key provider 时以 Codex 配置和对应环境变量为准。
 
 ```sh
+codex login status
 python -m utils storyboard
 python -m utils image
 python -m utils video --submit-only
 python -m utils video-status --watch --download
 python -m utils audio
 ```
+
+默认每个分镜目标约 10 秒，允许在 8–12 秒之间浮动。这个范围来自 `infra/config.toml` 的 `[text]` 配置，不是由某个 skill 单独决定。需要其他节奏时修改 `shot_duration_target` 和 `shot_duration_tolerance`，也可以直接编辑 `content/storyboard.json` 的 `shots[].duration`。再次运行 `storyboard --force` 会覆盖手工修改。
 
 ### 只重生成指定人物或场景底图
 
@@ -34,6 +37,18 @@ python -m utils --root ./cs-engineer image \
 ```
 
 参数可以重复使用，名称按 `content/storyboard.json` 中的 `characters[].name` 和 `environments[].name` 匹配，比较时忽略大小写。指定不存在的名称会在请求模型前报错。筛选参数只允许用于 `image` 阶段，完整 `run` 仍然要求整套底图保持可用。
+
+### 生成和重做封面
+
+分镜生成时，文本模型会根据输入内容和启用的 skills 写入 `cover.description`。这条描述限定为适合 16:9 横版的静态主视觉，包含主体、构图、光线、色彩和安全留白，不包含标题、字幕、logo、水印或图片文字。普通 `image` 阶段会在人物和环境底图之后自动生成封面，输出为 `image/cover/base.*`，已有封面会复用。
+
+只重做封面而不重新生成其他底图：
+
+```sh
+python -m utils --root ./cs-engineer image --cover
+```
+
+也可以组合筛选参数，例如 `image --cover --character 陈序`。如需人工控制封面内容，编辑 `content/storyboard.json` 的 `cover.description` 后运行上述命令。旧分镜没有 `cover` 时会跳过封面，先补充字段或运行 `storyboard --force`。
 
 ## 分镜 skills
 
@@ -147,7 +162,7 @@ python -m utils storyboard --root ./cs-engineer
 
 不要只执行 `python -m utils storyboard`，否则程序会扫描当前目录的 `input/`，而不是 `cs-engineer/input/`。日志中的“项目根目录”和“输入目录”会显示程序实际扫描的位置。
 
-`python -m utils` 依次执行已配置的阶段。默认图片使用 Kling Image 4.0，视频使用 Kling 4.0 Flash，二者都读取 `KLING_KEY`。音频模型留空，不会自动选择替代音频模型。已有输入音频或带声视频时仍可导出 WAV。没有可用音源的镜头会提示编号，不会用静音冒充生成结果。
+`python -m utils` 依次执行已配置的阶段。默认图片和视频都使用 Kling，并读取 `KLING_KEY`。音频模型留空，不会自动选择替代音频模型。已有输入音频或带声视频时仍可导出 WAV。没有可用音源的镜头会提示编号，不会用静音冒充生成结果。
 
 如果需要图生图，先在图片配置中填写 `reference_url_template`，并按需填写可写的 `reference_upload_url_template`，然后可手动上传参考图：
 
@@ -155,7 +170,7 @@ python -m utils storyboard --root ./cs-engineer
 python -m utils reference-upload --path input/角色/阿澈.png
 ```
 
-配置了上传地址后，`image` 阶段遇到分镜中的 `reference` 会自动上传本地图片，并将生成的公开 URL 作为 Kling 的 `refer_image.url`。视频阶段会用相同配置把本地底图转换成 Kling 所需的 `first_frame.url`。
+配置了上传地址后，`image` 阶段遇到分镜中的 `reference` 会自动上传本地图片，并将生成的公开 URL 作为 Kling 的 `refer_image.url`。视频阶段会复用该公开 URL 作为 Kling Flash 的 `first_frame.url`。
 若 `reference_url_template` 本身可写，可省略 `reference_upload_url_template`；若它只是 CDN 公开地址，则必须分别配置上传地址和公开地址。
 
 视频按 provider 的异步提交协议工作：提交成功后立即保存 `video/001.task`，任务完成后再查询并下载 MP4。`video` 默认会提交并等待完成；使用 `--submit-only` 只提交任务，之后用 `video-status` 查询。视频提交不会自动重试非幂等创建请求，避免远端已接受请求时产生重复任务；已经取得 `task_id` 的任务会保存在 `.task` 中。`video-status` 默认查询一次，`--watch` 持续轮询，按 `Ctrl-C` 可取消本地查询且保留 `.task` 文件；任务查询遇到 TLS EOF 或连接重置时自动重试 3 次，加 `--download` 后结果下载失败也会自动重试 4 次。最终失败仍保留 `.task`。本项目不发送远端撤回请求；`video-cancel --shot 1` 或 `video-cancel --task-id <task_id>` 只取消本地后续查询/下载，远端任务仍可能继续运行。用 `video-cancel --all` 可标记全部未完成任务。
@@ -185,6 +200,12 @@ python -m utils --root ./cs-engineer video-status
 python -m utils --root ./cs-engineer video-status --watch --download
 ```
 
+修改首帧策略后，如果只想重做某个镜头，可用 `video --force --shot N`，只会重新提交该镜头，不会重做整部视频：
+
+```sh
+python -m utils --root ./cs-engineer video --force --shot 4
+```
+
 如果视频生成任务已经成功，但本地下载因网络中断失败，可以使用 `video-download` 单独重试下载。程序会优先从 `video/*.task` 找到对应镜头，成功后删除该 `.task`。这个阶段只查询和下载已有任务，不会调用视频创建接口。如果 `.task` 已被删除，需要额外提供镜头编号来确定输出文件：
 
 ```sh
@@ -194,7 +215,7 @@ python -m utils --root ./cs-engineer video-download \
 
 如果远端任务本身状态是 `failed`，服务端不会提供可下载的视频，重新下载无法恢复该任务。此时才需要重新生成，并且应明确使用 `video --force`。
 
-当前没有单独的同步 API；Kling 和即梦接口都以异步任务工作。所谓“同步提交”由 CLI 的等待方式实现：不加 `--submit-only` 即可逐镜头提交并等待下载完成，前一个镜头完成后才处理下一个镜头。下载失败会自动重试，重试耗尽时 `.task` 会保留，重新运行普通 `video` 可继续下载，不会重新提交：
+当前没有单独的同步 API。视频接口以异步任务工作，CLI 通过等待方式实现串行提交：不加 `--submit-only` 即可逐镜头提交并等待下载完成，前一个镜头完成后才处理下一个镜头。下载失败会自动重试，重试耗尽时 `.task` 会保留，重新运行普通 `video` 可继续下载，不会重新提交：
 
 ```sh
 python -m utils --root ./cs-engineer video
@@ -214,6 +235,7 @@ python -m utils --root ./cs-engineer video
 | `content/storyboard.json` | 可编辑分镜，格式见 [示例](storyboard.json)。可直接将示例复制到此处，跳过语言模型。 |
 | `image/characters/阿澈/base.png` | 人物标准底图。实际扩展名由返回格式决定，也可预放 `base.jpg`、`base.jpeg` 或 `base.webp`。 |
 | `image/environments/塔顶/base.png` | 环境标准底图。角色和环境按名称跨镜头复用。 |
+| `image/cover/base.png` | 根据 `cover.description` 生成的视频封面。实际扩展名由返回格式决定，旁边可能有 `base.url` 和未完成任务的 `base.task`。 |
 | `video/001.mp4` | 视频模型原文件，按 `shots` 数组顺序从 001 编号。 |
 | `video/001.task` | 异步任务 ID。网络中断、`--submit-only` 或取消查询后保留，用 `video-status` 继续查询。 |
 | `video/001.cancelled` | 本地取消标记；使用 `video --force` 可清除并重新提交。 |
@@ -221,9 +243,9 @@ python -m utils --root ./cs-engineer video
 | `video/muxed/001.mp4` | 合成的视频副本，不改原文件。音轨过短时补静音，过长时以视频结束为准。 |
 | `log/` | 每次运行一个时间戳日志，记录阶段、镜头、任务 ID 和错误。 |
 
-文本模型看到故事和可选素材的**相对路径**，不直接读取图片或听音频。建议按内容命名，例如 `input/角色/阿澈.png`。确认分镜中 `reference` 为 `角色/阿澈.png`，生成底图时才会送入参考图。Kling 图片使用 `refer_image.url`，需要在配置中设置可访问的 `image.reference_url_template`；旧即梦适配使用 `image_urls`。参考图必须是 PNG/JPEG 且不超过 15MB；未设置时请把 `reference` 留空。镜头的 `audio` 可填 `音频/开场.wav` 指定成品音轨；两种引用均相对 `input/`，不用时填空字符串。分镜中的环境、人物必须已定义，单镜时长为 4–15 整秒。
+文本模型看到故事和可选素材的**相对路径**，不直接读取图片或听音频。建议按内容命名，例如 `input/角色/阿澈.png`。确认分镜中 `reference` 为 `角色/阿澈.png`，生成底图时才会送入参考图。Kling 图片使用 `refer_image.url`，需要在配置中设置可访问的 `image.reference_url_template`。参考图必须符合 Kling 的图片限制；未设置时请把 `reference` 留空。镜头的 `audio` 可填 `音频/开场.wav` 指定成品音轨；两种引用均相对 `input/`，不用时填空字符串。分镜中的环境、人物必须已定义，单镜时长为 4–15 整秒。
 
-视频提交日志会输出每个镜头解析到的人物、环境和实际首帧路径，例如 `镜头 006 映射：人物=小舟，环境=旧码头，首帧=image/characters/小舟/base.png`。如果人物底图不存在，程序会按 `shot.characters` 顺序尝试其他人物底图，最后尝试对应环境底图；`video.use_reference_image = false` 时不发送首帧。
+视频提交日志会输出每个镜头解析到的人物、环境和参考图路径，例如 `镜头 006 映射：人物=小舟，环境=旧码头，参考图=environment_1=image/environments/旧码头/base.png, character_1=image/characters/小舟/base.png`。默认 `video.mode = "omni"` 把场景底图作为首帧，把镜头中的人物底图作为参考图一起发送。`character` 会把人物底图放在首帧位置，`shot` 则优先使用镜头专属首帧。Omni 最多接收 10 张图片，提示词会用 `@environment_1` 和 `@character_1` 等 ID 指向对应图片。设置 `video.mode = "image-to-video"` 才会回退到只发送一张首帧的旧接口。`video.use_reference_image = false` 时不发送底图。
 
 ## 模型配置
 
@@ -234,8 +256,8 @@ python -m utils --root ./cs-engineer video
 | 配置节 | 接入方式与必要设置 |
 | --- | --- |
 | `text` | 默认 `gpt-6.3-astra`。`base_url` 留空时使用已登录的本机 `codex exec`，在临时目录以只读模式生成结构化分镜。填写后改为直接请求 `POST /responses`，默认读取 `OPENAI_API_KEY`。长文按 `chunk_chars` 分段，后段继承已有设定和末镜。 |
-| `image` | 默认使用 Kling Image 4.0，创建任务使用 `/image-generation/kling-4.0`，查询使用 `/tasks?task_ids=...`。请求体使用 `contents.prompt`、可选的 `refer_image.url` 和 `settings`。官方最低分辨率为 `2k`，没有 720p 图片枚举。配置 `reference_upload_url_template` 后会先上传本地参考图，再使用 `reference_url_template` 生成公开 URL。提交后的任务保存在 `image/**/base.task`，再次运行 `image` 会续传，`image --force` 才重新提交。旧即梦图片适配仍保留。详细参数见 [配置参数说明](config.md)。 |
-| `video` | 默认使用 Kling 4.0 Flash，创建任务使用 `/image-to-video/kling-4.0-flash`，查询使用 `/tasks?task_ids=...`。Flash 只支持首帧图生视频，分辨率固定为 `720p`，时长直接使用分镜的秒数，最长 20 秒。首帧必须是 Kling 可访问的 HTTP(S) URL，程序会复用图片配置中的上传和公开 URL 模板。`video --submit-only` 只提交任务，之后用 `video-status --watch --download` 查询和下载。当前项目没有把 `kling-4.0` 全能视频作为可直接替换的实现，配置中提供了注释示例供对比。 |
+| `image` | 默认使用 Kling Image 4.0，创建任务使用 `/image-generation/kling-4.0`，查询使用 `/tasks?task_ids=...`。请求体使用 `contents.prompt`、可选的 `refer_image.url` 和 `settings`。官方最低分辨率为 `2k`，没有 720p 图片枚举。配置 `reference_upload_url_template` 后会先上传本地参考图，再使用 `reference_url_template` 生成公开 URL。提交后的任务保存在 `image/**/base.task`，再次运行 `image` 会续传，`image --force` 才重新提交。详细参数见 [配置参数说明](config.md)。 |
+| `video` | 默认使用 Kling 4.0 Flash Omni，创建任务使用 `/omni-video/kling-4.0-flash`，查询使用 `/tasks?task_ids=...`。Omni 支持场景首帧和人物参考图，图片总数最多 10 张，分辨率固定为 `720p`，时长直接使用分镜的秒数，最长 20 秒。图片 URL 必须能被 Kling 访问，程序会复用图片配置中的上传和公开 URL 模板。`video --submit-only` 只提交任务，之后用 `video-status --watch --download` 查询和下载。 |
 | `audio` | 配置 `model`、`base_url`、`voice` 和 `AUDIO_API_KEY`，使用 `POST /audio/speech` 返回 WAV。`mux = false` 时只保存独立音频。 |
 
 分镜走 Codex CLI 或 Responses 协议。图片和视频任务由 `infra/providers.py` 中注册的 provider 适配器负责协议和认证，`infra/media.py` 只负责素材 URL、轮询和下载。更换为不兼容的服务时新增并注册适配器，不能只改模型名。

@@ -10,16 +10,21 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 cp doc/example.txt input/01.txt
 export KLING_KEY='your-kling-api-key'
+# 使用官方 Codex 登录时可先检查状态
+# codex login status
 python -m utils --dry-run
 ```
 
-默认配置接入 Kling Image 4.0 和 Kling 4.0 Flash，使用 API Key 环境变量 `KLING_KEY`。视频采用异步任务：
+默认配置使用 Kling Image 4.0 和 Kling 4.0 Flash，共用 `KLING_KEY`。视频采用异步任务：
 
-图片和视频模型通过 `infra/providers.py` 的 provider 适配层接入。每个图片或视频配置节独立指定 `provider`、`model`、`base_url` 和 `env_key`，可以同时保留 Kling 与即梦配置，新增模型时只需增加适配器，不必改动任务轮询和素材流程。
+图片和视频模型通过 `infra/providers.py` 的 provider 适配层接入。每个图片或视频配置节独立指定 `provider`、`model`、`base_url` 和 `env_key`，新增模型时只需增加适配器，不必改动任务轮询和素材流程。
 
 ```sh
 python -m utils storyboard
 python -m utils image
+# image 阶段默认会生成 image/cover/base.*
+# 仅重做封面时运行
+# python -m utils image --cover
 python -m utils video --submit-only
 python -m utils video-status --watch --download
 # 已有 task_id 只重新下载，不重新生成
@@ -35,6 +40,10 @@ python -m utils --root ./cs-engineer image --character 陈序 --environment 豪�
 ```
 
 `--character` 和 `--environment` 可以重复指定。它们只允许用于 `image` 阶段，避免完整 `run` 使用尚未重生成的其他底图。
+
+分镜默认每镜目标约 10 秒，允许在 8–12 秒之间浮动。目标和容差可在 `infra/config.toml` 的 `[text]` 中调整，也可以直接编辑 `content/storyboard.json` 的 `shots[].duration`。skill 会辅助拆分节拍和镜头表达，最终时长由项目配置和保存前的范围校正共同控制。
+
+分镜生成时，文本模型会在 `content/storyboard.json` 写入 `cover.description`，根据故事和启用的 skills 创作 16:9 静态封面描述。普通 `image` 阶段会自动生成或复用封面。要人工修改内容，编辑 `cover.description` 后运行 `python -m utils image --cover`，无需重新生成人物和场景底图。
 
 ## Content 分镜 skills
 
@@ -79,14 +88,14 @@ python -m utils --root ./cs-engineer video-status --watch --download
 python -m utils reference-upload --path input/角色/阿澈.png
 ```
 
-配置了上传地址后，`python -m utils image` 会在发送 Kling `refer_image.url` 前自动上传分镜引用的本地图片；旧即梦适配会使用它的 `image_urls` 字段。
+配置了上传地址后，`python -m utils image` 会在发送 Kling `refer_image.url` 前自动上传分镜引用的本地图片。
 如果 `reference_url_template` 本身就是可写的 PUT/POST 地址，可以省略 `reference_upload_url_template`；否则应分别配置上传地址和公开访问地址。
 
 图片任务在网络中断后会保留 `image/**/base.task`，再次运行 `image` 会继续查询并下载；只有使用 `image --force` 才会放弃旧任务并重新提交。
 
-视频查询可用 `Ctrl-C` 停止本地轮询；使用 `python -m utils video-cancel --shot 1`、`--task-id <task_id>` 或 `--all` 标记本地取消。远端任务是否继续运行由 Kling 服务决定。
+视频查询可用 `Ctrl-C` 停止本地轮询；使用 `python -m utils video-cancel --shot 1`、`--task-id <task_id>` 或 `--all` 标记本地取消。远端任务是否继续运行由视频服务决定。
 
-视频默认是“提交后等待完成”的串行模式；`video --submit-only` 才是只提交异步任务。重复运行 `video --submit-only` 会复用已有的 `video/编号.task` 或 `video/编号.mp4`，不会重复提交。视频提交遇到并发限制时不会自动重试，以避免远端已接受请求时产生重复任务；结果下载失败会自动重试 3 次。不要对仍在运行的任务使用全量 `video --force`，否则会重新提交并产生新的远端任务。
+视频默认是“提交后等待完成”的串行模式；`video --submit-only` 才是只提交异步任务。默认 `video.mode = "omni"` 使用当前镜头的场景底图作为首帧，同时把镜头人物底图作为 `refer_image` 发送，不会把所有镜头锁定到同一张人物首帧。`reference_strategy = "character"` 会把人物底图放到首帧位置，`shot` 会优先使用镜头专属首帧。Omni 最多支持 10 张图片，人物和环境可以在同一请求中传入。设置 `mode = "image-to-video"` 才会回退到只发送一张首帧的旧接口。重复运行 `video --submit-only` 会复用已有的 `video/编号.task` 或 `video/编号.mp4`，不会重复提交。视频提交遇到并发限制时不会自动重试，以避免远端已接受请求时产生重复任务；结果下载失败会自动重试 3 次。不要对仍在运行的任务使用全量 `video --force`，否则会重新提交并产生新的远端任务。
 
 ## 文档
 

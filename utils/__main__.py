@@ -36,14 +36,18 @@ def _resolve_skills_dir(root: Path, skills_dir: Path = None):
 
 
 def _select_image_assets(board: Storyboard, character_names: Optional[List[str]],
-                         environment_names: Optional[List[str]]) -> Optional[Set[Tuple[str, str]]]:
+                         environment_names: Optional[List[str]], cover: bool = False) -> Optional[Set[Tuple[str, str]]]:
     """Resolve CLI asset names to storyboard asset keys."""
 
     character_names = character_names or []
     environment_names = environment_names or []
-    if not character_names and not environment_names:
+    if not character_names and not environment_names and not cover:
         return None
     selected = set()
+    if cover:
+        if board.cover is None:
+            raise ValueError("当前 storyboard 没有 cover.description，请先运行 storyboard --force")
+        selected.add(("cover", "cover"))
     indexes = {
         "character": {asset.name.casefold(): asset.name for asset in board.characters},
         "environment": {asset.name.casefold(): asset.name for asset in board.environments},
@@ -72,7 +76,8 @@ def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
         reference_path: Path = None, reference_name: str = None,
         skill_ids=None, skills_dir: Path = None,
         character_names: Optional[List[str]] = None,
-        environment_names: Optional[List[str]] = None):
+        environment_names: Optional[List[str]] = None,
+        cover: bool = False):
     if stage == "reference-upload":
         if dry_run:
             logging.info("仅检查，不上传参考图")
@@ -142,7 +147,7 @@ def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
         board.check(inputs)
     logging.info("分镜：%d 个角色，%d 个场景，%d 个镜头，预计 %d 秒", len(board.characters),
                  len(board.environments), len(board.shots), sum(shot.duration for shot in board.shots))
-    selected_assets = _select_image_assets(board, character_names, environment_names)
+    selected_assets = _select_image_assets(board, character_names, environment_names, cover=cover)
     if selected_assets is not None:
         logging.info("只重新生成指定底图：%s", ", ".join(
             f"{group}/{name}" for group, name in sorted(selected_assets)
@@ -153,7 +158,7 @@ def run(root: Path, config: Config, stage: str, force: bool, dry_run: bool,
         images(root, board, inputs, config.image, force, selected_assets)
     if stage == "video" or (stage == "run" and config.video.model):
         videos(root, board, config.video, force, wait=not submit_only,
-               image_endpoint=config.image)
+               image_endpoint=config.image, selected_shot=shot)
     elif stage == "run":
         logging.warning("未配置视频模型，跳过视频生成")
     if stage in ("run", "audio"):
@@ -177,7 +182,7 @@ def main():
     parser.add_argument("--submit-only", action="store_true", help="视频阶段只提交异步任务，不等待下载")
     parser.add_argument("--watch", action="store_true", help="video-status 持续查询直到任务结束，可用 Ctrl-C 取消查询")
     parser.add_argument("--download", action="store_true", help="video-status 查询完成后下载 MP4")
-    parser.add_argument("--shot", type=int, help="video-cancel 取消或 video-download 指定镜头编号，例如 3")
+    parser.add_argument("--shot", type=int, help="video/video-cancel/video-download 指定镜头编号，例如 3")
     parser.add_argument("--task-id", help="video-cancel 使用，或 video-download 指定已有远端 task_id")
     parser.add_argument("--all", dest="cancel_all", action="store_true", help="video-cancel 取消所有本地任务查询")
     parser.add_argument("--path", type=Path, help="reference-upload 要上传的本地参考图")
@@ -189,6 +194,8 @@ def main():
                         help="image 阶段只重新生成人物底图，可重复指定")
     parser.add_argument("--environment", action="append", default=[], metavar="NAME",
                         help="image 阶段只重新生成场景底图，可重复指定")
+    parser.add_argument("--cover", action="store_true",
+                        help="image 阶段只重新生成封面（可与 --character/--environment 一起使用）")
     args = parser.parse_args()
     if args.submit_only and args.stage != "video":
         parser.error("--submit-only 只能用于 video 阶段")
@@ -198,6 +205,8 @@ def main():
         parser.error("reference-upload 必须使用 --path 指定本地图片")
     if (args.character or args.environment) and args.stage != "image":
         parser.error("--character/--environment 只用于 image 阶段，避免 run 阶段使用未重生成的底图")
+    if args.cover and args.stage != "image":
+        parser.error("--cover 只用于 image 阶段")
     root = args.root.resolve()
     log_dir = root / "log"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -220,7 +229,7 @@ def main():
             args.watch, args.download, args.shot, args.task_id, args.cancel_all,
             args.path, args.name, skill_ids=_parse_skills(args.skills),
             skills_dir=args.skills_dir, character_names=args.character,
-            environment_names=args.environment)
+            environment_names=args.environment, cover=args.cover)
         return 0
     except ValidationError as error:
         for detail in error.errors(include_input=False):

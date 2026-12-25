@@ -21,6 +21,9 @@ class ConcurrentLimitError(RuntimeError):
 
 JIMENG_PENDING = {"in_queue", "generating"}
 JIMENG_SEEDREAM46_MODEL = "jimeng_seedream46_cvtob"
+JIMENG_VIDEO_T2V_V30_MODEL = "jimeng_t2v_v30"
+JIMENG_VIDEO_I2V_FIRST_V30_MODEL = "jimeng_i2v_first_v30"
+JIMENG_VIDEO_TI2V_V30_PRO_MODEL = "jimeng_ti2v_v30_pro"
 JIMENG_SUBMIT_ROUTE = "/api/common/v3/submit_task_v2"
 JIMENG_RESULT_ROUTE = "/api/common/v3/get_result_v2"
 
@@ -28,6 +31,7 @@ KLING_IMAGE_MODEL = "kling-image-4.0"
 KLING_VIDEO_MODEL = "kling-4.0-flash"
 KLING_IMAGE_ROUTE = "/image-generation/kling-4.0"
 KLING_VIDEO_ROUTE = "/image-to-video/kling-4.0-flash"
+KLING_VIDEO_OMNI_ROUTE = "/omni-video/kling-4.0-flash"
 KLING_TASK_ROUTE = "/tasks"
 KLING_PENDING = {"submitted", "processing", "queued", "running"}
 
@@ -165,7 +169,9 @@ class ProviderAdapter:
         raise ValueError(f"provider {self.name} 不支持图片查询")
 
     def submit_video(self, endpoint: Video, prompt: str, references: List[Path],
-                     duration: int, reference_url: Optional[str] = None) -> str:
+                     duration: int, reference_url: Optional[str] = None,
+                     reference_urls: Optional[List[str]] = None,
+                     reference_ids: Optional[List[str]] = None) -> str:
         raise ValueError(f"provider {self.name} 不支持视频生成")
 
     def query_video(self, endpoint: Video, task_id: str) -> Dict[str, str]:
@@ -220,22 +226,59 @@ class JimengAdapter(ProviderAdapter):
                 "binary_data_base64": data.get("binary_data_base64") or [],
                 "message": result.get("message", "")}
 
-    def submit_video(self, endpoint, prompt, references, duration, reference_url=None):
+    def submit_video(self, endpoint, prompt, references, duration, reference_url=None,
+                     reference_urls=None, reference_ids=None):
         if len(references) > 1:
             raise ValueError("即梦图生视频只支持 1 张首帧图，请在镜头中只选择一个标准底图")
         frames = endpoint.frames or (121 if duration <= 5 else 241)
         if frames not in {121, 241}:
             raise ValueError("即梦视频 frames 只支持 121（5 秒）或 241（10 秒），或配置为 0 自动选择")
-        if endpoint.aspect_ratio not in VIDEO_ASPECT_RATIOS:
+        if (endpoint.model != JIMENG_VIDEO_I2V_FIRST_V30_MODEL
+                and endpoint.aspect_ratio not in VIDEO_ASPECT_RATIOS):
             raise ValueError(f"即梦视频 aspect_ratio 不支持：{endpoint.aspect_ratio}")
         body: Dict[str, Any] = {
-            "req_key": endpoint.model, "prompt": prompt, "frames": frames,
-            "aspect_ratio": endpoint.aspect_ratio, "seed": endpoint.seed,
+            "req_key": endpoint.model, "prompt": prompt,
+            "frames": frames, "seed": endpoint.seed,
         }
-        if endpoint.resolution:
-            body["resolution"] = endpoint.resolution
-        if references:
-            body["binary_data_base64"] = [_image_base64(references[0])]
+        if endpoint.model == JIMENG_VIDEO_I2V_FIRST_V30_MODEL:
+            # 普通 3.0 的 720P 首帧接口没有 resolution 或 aspect_ratio 字段，
+            # 画幅会按输入首帧处理。首帧是该 req_key 的必选输入。
+            if not references and not reference_url:
+                raise ValueError(
+                    "即梦视频 3.0 首帧模型必须提供首帧图，请开启 video.use_reference_image "
+                    "并准备人物或环境底图"
+                )
+            if reference_url:
+                body["image_urls"] = [reference_url]
+            else:
+                body["binary_data_base64"] = [_image_base64(references[0])]
+        elif endpoint.model == JIMENG_VIDEO_T2V_V30_MODEL:
+            # 普通 3.0 文生视频允许 aspect_ratio，但不接受首帧图片。
+            if references or reference_url:
+                raise ValueError(
+                    "即梦视频 3.0 文生模型不支持首帧图，请将 model 改为 "
+                    f"{JIMENG_VIDEO_I2V_FIRST_V30_MODEL}"
+                )
+            body["aspect_ratio"] = endpoint.aspect_ratio
+        elif endpoint.model == JIMENG_VIDEO_TI2V_V30_PRO_MODEL:
+            # 3.0 Pro 的官方请求体支持 aspect_ratio，但没有 resolution 字段。
+            body["aspect_ratio"] = endpoint.aspect_ratio
+            if references:
+                if reference_url:
+                    body["image_urls"] = [reference_url]
+                else:
+                    body["binary_data_base64"] = [_image_base64(references[0])]
+        else:
+            # 保留旧兼容配置的请求格式。新增模型应在这里声明自己的字段，
+            # 避免把其他模型的请求参数混用。
+            body["aspect_ratio"] = endpoint.aspect_ratio
+            if endpoint.resolution:
+                body["resolution"] = endpoint.resolution
+            if references:
+                if reference_url:
+                    body["image_urls"] = [reference_url]
+                else:
+                    body["binary_data_base64"] = [_image_base64(references[0])]
         try:
             result = _jimeng_request(endpoint, JIMENG_SUBMIT_ROUTE, body, "视频")
         except (APIRequestError, ConcurrentLimitError) as error:
@@ -315,27 +358,54 @@ class KlingAdapter(ProviderAdapter):
                 "image_urls": _output_urls(data, "image"), "binary_data_base64": [],
                 "message": data.get("message") or result.get("message", "")}
 
-    def submit_video(self, endpoint, prompt, references, duration, reference_url=None):
+    def submit_video(self, endpoint, prompt, references, duration, reference_url=None,
+                     reference_urls=None, reference_ids=None):
         if endpoint.model != KLING_VIDEO_MODEL:
             raise ValueError(
                 f"Kling 视频适配器只支持 {KLING_VIDEO_MODEL}，当前模型为 {endpoint.model}"
-            )
-        if len(references) > 1:
-            raise ValueError("Kling 4.0 Flash 图生视频只支持 1 张首帧图")
-        if not references or not reference_url:
-            raise ValueError(
-                "Kling 4.0 Flash 只支持首帧图生视频。请提供底图，并配置 image.reference_url_template "
-                "以及可选的 image.reference_upload_url_template，使首帧可被 Kling 访问"
             )
         if not 1 <= int(duration) <= 20:
             raise ValueError("Kling 4.0 Flash 视频 duration 必须在 1 到 20 秒之间")
         if (endpoint.resolution or "720p") != "720p":
             raise ValueError("Kling 4.0 Flash 官方只支持 720p 视频分辨率")
-        body = {"contents": [{"type": "prompt", "text": prompt},
-                             {"type": "first_frame", "url": reference_url}],
-                "settings": {"resolution": "720p", "duration": int(duration)},
+        urls = list(reference_urls or [])
+        if not urls and reference_url:
+            urls = [reference_url]
+        if len(urls) != len(references):
+            raise ValueError("Kling 视频参考图数量与 URL 数量不一致，请检查底图公开 URL 配置")
+        if not urls:
+            raise ValueError(
+                "Kling 4.0 Flash 视频需要至少一张底图。请提供底图，并配置 image.reference_url_template "
+                "以及可选的 image.reference_upload_url_template，使底图可被 Kling 访问"
+            )
+        mode = getattr(endpoint, "mode", "image-to-video")
+        if mode == "image-to-video":
+            if len(urls) > 1:
+                raise ValueError('Kling image-to-video 模式只支持 1 张首帧图，请改用 mode = "omni"')
+            contents = [{"type": "prompt", "text": prompt},
+                        {"type": "first_frame", "url": urls[0]}]
+            route = KLING_VIDEO_ROUTE
+        else:
+            if len(urls) > 10:
+                raise ValueError("Kling Omni 视频最多支持 10 张图片参考图")
+            ids = list(reference_ids or [])
+            if len(ids) != len(urls):
+                ids = [f"image_{index}" for index in range(1, len(urls) + 1)]
+            contents = [{"type": "prompt", "text": prompt}]
+            for index, url in enumerate(urls):
+                item = {
+                    "type": "first_frame" if index == 0 else "refer_image",
+                    "url": url,
+                    "id": ids[index],
+                }
+                contents.append(item)
+            route = KLING_VIDEO_OMNI_ROUTE
+        settings = {"resolution": "720p", "duration": int(duration)}
+        if mode == "omni":
+            settings["aspect_ratio"] = endpoint.aspect_ratio
+        body = {"contents": contents, "settings": settings,
                 "options": {"watermark_info": {"enabled": True}}}
-        result = _kling_request(endpoint, KLING_VIDEO_ROUTE, body, "视频")
+        result = _kling_request(endpoint, route, body, "视频")
         data = _task_data(result)
         task_id = data.get("id") or data.get("task_id")
         if not task_id:

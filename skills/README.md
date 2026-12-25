@@ -9,9 +9,9 @@
 - `narrative-structure` 提炼目标、阻碍和情绪转折，减少流水账镜头
 - `cinematic-language` 约束景别、机位、轴线和运镜，让镜头更可拍摄
 - `continuity` 维护人物、场景、道具、光线和镜头状态的一致性
-- `visual-prompt` 将抽象描述转换成图像与视频模型可执行的画面提示
+- `visual-prompt` 将抽象描述转换成图像与视频模型可执行的画面提示，并约束 `cover.description` 的静态封面构图
 - `sound-design` 对齐环境声、动作音效、对白和声音桥
-- `quality-gate` 检查时长、素材引用、重复镜头和结构化输出
+- `quality-gate` 检查目标时长、素材引用、重复镜头、封面描述和结构化输出
 
 配置中的六项默认会自动启用。`--skills` 可以在单次运行中覆盖配置，`--skills none` 关闭额外 skill，`--skills all` 启用发现到的全部 skill。已有分镜需要加 `--force` 才会根据新的 skill 重新生成。
 

@@ -1,7 +1,8 @@
 import logging
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
 import httpx
 
@@ -17,6 +18,13 @@ from .storyboard import Inputs, Shot, Storyboard
 def base_image(folder: Path) -> Optional[Path]:
     return next((folder / name for name in ("base.png", "base.jpeg", "base.jpg", "base.webp")
                  if (folder / name).is_file()), None)
+
+
+@dataclass(frozen=True)
+class ReferenceImage:
+    path: Path
+    id: str
+    label: str
 
 
 def images(root: Path, board: Storyboard, inputs: Inputs, endpoint: Image, force: bool,
@@ -62,43 +70,147 @@ def images(root: Path, board: Storyboard, inputs: Inputs, endpoint: Image, force
         task.unlink(missing_ok=True)
         if previous and previous != target:
             previous.unlink()
+    if selected_assets is None or ("cover", "cover") in selected_assets:
+        _cover_image(root, board, endpoint, force or selected_assets is not None)
 
 
-def _reference(root: Path, shot: Shot) -> Optional[Path]:
-    for name in shot.characters:
-        image = base_image(root / "image" / "characters" / name)
-        if image:
-            return image
-    return base_image(root / "image" / "environments" / shot.environment)
+def _cover_image(root: Path, board: Storyboard, endpoint: Image, force: bool) -> None:
+    """Generate the storyboard-defined static cover into ``image/cover``."""
+    if board.cover is None:
+        logging.info("分镜没有 cover.description，跳过封面生成")
+        return
+    folder = root / "image" / "cover"
+    previous = base_image(folder)
+    task = folder / "base.task"
+    if force:
+        task.unlink(missing_ok=True)
+    if previous and not force:
+        logging.info("复用封面：%s", previous.relative_to(root))
+        return
+    prompt = (
+        f"{board.style}。视频封面静态主视觉：{board.cover.description}。"
+        "构图适合 16:9 横版，主体清晰，保留安全留白。只生成画面，不生成标题、字幕、logo、水印或文字。"
+    )
+    if task.is_file() and not force:
+        task_id = task.read_text(encoding="utf-8").strip()
+        logging.info("续传封面任务：%s", task_id)
+    else:
+        logging.info("生成封面")
+        task_id = submit_image(endpoint, prompt)
+        save(task, task_id.encode())
+        logging.info("已提交封面任务：%s", task_id)
+    data = download_image(endpoint, task_id)
+    target = folder / f"base.{image_format(data)}"
+    save(target, data)
+    try:
+        result_url = image_result_url(endpoint, task_id)
+    except (httpx.HTTPError, RuntimeError) as error:
+        logging.warning("封面任务 %s 已下载，但未能保存远端结果 URL：%s", task_id, error)
+        result_url = ""
+    url_sidecar = folder / "base.url"
+    if result_url:
+        save(url_sidecar, result_url.encode())
+    else:
+        url_sidecar.unlink(missing_ok=True)
+    task.unlink(missing_ok=True)
+    if previous and previous != target:
+        previous.unlink()
 
 
-def _prompt(board: Storyboard, shot: Shot, reference: Optional[Path]) -> str:
+def _reference_images(root: Path, shot: Shot, number: int,
+                      strategy: str = "environment", multiple: bool = True) -> List[ReferenceImage]:
+    """Collect a preferred first frame and, for Omni, all shot assets.
+
+    The first returned item is sent as ``first_frame``. The remaining items
+    become ``refer_image`` inputs for Kling Omni. This keeps the old strategy
+    choice while allowing the model to see both the scene and every character
+    image mentioned by the shot.
+    """
+    candidates = []
+
+    def add(path: Optional[Path], image_id: str, label: str) -> None:
+        if path and path not in {item.path for item in candidates}:
+            candidates.append(ReferenceImage(path, image_id, label))
+
+    if strategy == "shot":
+        add(base_image(root / "image" / "shots" / f"{number:03}"),
+            "shot_frame", "镜头专属首帧")
+    if strategy == "character":
+        for index, name in enumerate(shot.characters, 1):
+            add(base_image(root / "image" / "characters" / name),
+                f"character_{index}", f"人物{name}")
+        add(base_image(root / "image" / "environments" / shot.environment),
+            "environment_1", f"场景{shot.environment}")
+    else:
+        add(base_image(root / "image" / "environments" / shot.environment),
+            "environment_1", f"场景{shot.environment}")
+        for index, name in enumerate(shot.characters, 1):
+            add(base_image(root / "image" / "characters" / name),
+                f"character_{index}", f"人物{name}")
+    return candidates if multiple else candidates[:1]
+
+
+def _reference(root: Path, shot: Shot, number: int,
+               strategy: str = "environment") -> Optional[Path]:
+    """Return the preferred single reference for legacy callers."""
+    references = _reference_images(root, shot, number, strategy, multiple=False)
+    return references[0].path if references else None
+
+
+def _prompt(board: Storyboard, shot: Shot, reference: Optional[Path],
+            reference_images: Optional[List[ReferenceImage]] = None) -> str:
     people = "、".join(shot.characters) if shot.characters else "无人物"
-    image_hint = "首帧图中的主体保持一致。" if reference else ""
-    return (f"{board.style}。人物：{people}。环境：{shot.environment}。"
+    character_assets = {asset.name: asset.prompt for asset in board.characters}
+    character_details = "；".join(
+        f"{name}：{character_assets[name]}"
+        for name in shot.characters if name in character_assets
+    ) or "无"
+    environment_assets = {asset.name: asset.prompt for asset in board.environments}
+    environment_detail = environment_assets.get(shot.environment, "")
+    image_hint = ("首帧图只作为起始状态，从第一个画面立即开始动作，不要把首帧静止延长；"
+                  "保持首帧中的主体外观和空间关系。" if reference else "")
+    if reference_images and len(reference_images) > 1:
+        image_hint += "参考图对应关系：" + "；".join(
+            f"@{item.id}为{item.label}" for item in reference_images
+        ) + "。请结合这些参考图保持人物外观和场景布局一致。"
+    return (f"{board.style}。人物：{people}。人物外观设定：{character_details}。"
+            f"环境：{shot.environment}。环境设定：{environment_detail}。"
             f"画面动作：{shot.visual}。镜头运动：{shot.camera}。{image_hint}"
             "保持人物外观、服装和空间关系稳定，不添加字幕、标题或水印。"
             f"环境音提示：{shot.sound}。对白或旁白内容：{shot.narration or '无'}。")
 
 
 def videos(root: Path, board: Storyboard, endpoint: Video, force: bool, wait: bool = True,
-           image_endpoint: Optional[Image] = None) -> None:
+           image_endpoint: Optional[Image] = None, selected_shot: Optional[int] = None) -> None:
+    if selected_shot is not None and not 1 <= selected_shot <= len(board.shots):
+        raise ValueError(f"找不到镜头 {selected_shot}，可用范围是 1 到 {len(board.shots)}")
+    resolved_reference_urls = {}
     for number, shot in enumerate(board.shots, 1):
+        if selected_shot is not None and number != selected_shot:
+            continue
         target = root / "video" / f"{number:03}.mp4"
         task = target.with_suffix(".task")
         cancelled = target.with_suffix(".cancelled")
         if cancelled.is_file() and not force:
             logging.warning("跳过已本地取消的视频任务：%s", target.name)
             continue
-        reference = _reference(root, shot) if endpoint.use_reference_image else None
+        use_multi_reference = (
+            endpoint.provider == "kling" and getattr(endpoint, "mode", "image-to-video") == "omni"
+        )
+        reference_images = (_reference_images(
+            root, shot, number, endpoint.reference_strategy, multiple=use_multi_reference
+        ) if endpoint.use_reference_image else [])
+        reference = reference_images[0].path if reference_images else None
         people = "、".join(shot.characters) if shot.characters else "无人物"
-        if reference:
-            reference_label = reference.relative_to(root)
+        if reference_images:
+            reference_label = ", ".join(
+                f"{item.id}={item.path.relative_to(root)}" for item in reference_images
+            )
         elif endpoint.use_reference_image:
             reference_label = "无（未找到人物或环境底图）"
         else:
             reference_label = "未启用首帧"
-        logging.info("镜头 %03d 映射：人物=%s，环境=%s，首帧=%s",
+        logging.info("镜头 %03d 映射：人物=%s，环境=%s，参考图=%s",
                      number, people, shot.environment, reference_label)
         if force:
             cancelled.unlink(missing_ok=True)
@@ -109,24 +221,38 @@ def videos(root: Path, board: Storyboard, endpoint: Video, force: bool, wait: bo
             logging.info("复用视频：%s", target.name)
             continue
         else:
-            reference_url = None
-            if reference:
-                logging.info("使用首帧：%s", reference.relative_to(root))
-                if endpoint.provider == "kling":
-                    sidecar = reference.with_suffix(".url")
+            reference_urls = []
+            for item in reference_images:
+                reference_url = ""
+                if endpoint.provider in {"kling", "jimeng"}:
+                    sidecar = item.path.with_suffix(".url")
                     if sidecar.is_file():
                         reference_url = sidecar.read_text(encoding="utf-8").strip()
-                    else:
-                        if image_endpoint is None:
-                            raise ValueError("Kling 视频需要图片 endpoint 配置来解析首帧 URL")
+                    elif item.path in resolved_reference_urls:
+                        reference_url = resolved_reference_urls[item.path]
+                    elif image_endpoint is not None:
                         reference_url = resolve_reference_url(
-                            image_endpoint, reference, reference.relative_to(root).as_posix()
+                            image_endpoint, item.path, item.path.relative_to(root).as_posix()
                         )
-            prompt = _prompt(board, shot, reference)
+                        resolved_reference_urls[item.path] = reference_url
+                    else:
+                        raise ValueError("视频需要图片 endpoint 配置来解析参考图 URL")
+                if not reference_url:
+                    if endpoint.provider in {"kling", "jimeng"}:
+                        raise ValueError(f"参考图 URL 为空：{item.path}")
+                    continue
+                reference_urls.append(reference_url)
+            prompt = _prompt(board, shot, reference, reference_images)
+            submit_options = {"reference_url": reference_urls[0] if reference_urls else None}
+            if use_multi_reference:
+                submit_options.update(
+                    reference_urls=reference_urls,
+                    reference_ids=[item.id for item in reference_images],
+                )
             try:
                 task_id = submit_video(
-                    endpoint, prompt, [reference] if reference else [], shot.duration,
-                    reference_url=reference_url,
+                    endpoint, prompt, [item.path for item in reference_images], shot.duration,
+                    **submit_options,
                 )
             except ConcurrentLimitError as error:
                 logging.warning(

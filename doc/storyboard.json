@@ -7,9 +7,12 @@
   "environments": [
     {"name": "塔顶", "prompt": "白塔顶层的弧形玻璃窗，铜质灯座，窗外是薄雾笼罩的海面", "reference": ""}
   ],
+  "cover": {
+    "description": "冷蓝海雾中的白塔顶层，守灯人举起暖色油灯站在弧形窗前，灯光成为画面右侧唯一焦点，左侧保留海面与雾气的安全留白"
+  },
   "shots": [
     {
-      "duration": 6,
+      "duration": 10,
       "characters": ["阿澈"],
       "environment": "塔顶",
       "visual": "阿澈在铜质灯座旁展开纸船，露出一条蜡笔画的鲸鱼。",
@@ -23,7 +26,7 @@
       "audio": ""
     },
     {
-      "duration": 5,
+      "duration": 10,
       "characters": ["阿澈"],
       "environment": "塔顶",
       "visual": "阿澈把油灯举到窗前，玻璃上映出他的笑容。",
